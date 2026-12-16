@@ -30,7 +30,7 @@ Não é necessário rodar `npm install`: o projeto não tem dependências extern
 
    ```text
    Neste computador    http://localhost:3000
-   Na rede             http://192.168.x.x:3000
+   Na rede             http://IP-DO-SERVIDOR:3000
    ```
 
 5. Deixe essa janela aberta enquanto o sistema estiver em uso.
