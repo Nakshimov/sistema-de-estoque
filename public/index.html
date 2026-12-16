@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Estoque · controle de entrada e saída</title>
+  <meta name="description" content="Cadastro de produtos, categorias e registro de entradas e saídas do estoque.">
+  <meta name="theme-color" content="#12261e">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/components.css">
+  <link rel="stylesheet" href="/views.css">
+  <link rel="stylesheet" href="/responsive.css">
+</head>
+<body>
+  <a class="skip-link" href="#view">Pular para o conteúdo</a>
+
+  <div class="app">
+    <aside class="rail">
+      <a class="brand" href="#/painel" aria-label="Estoque — ir para o painel">
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 3.4 24 8.8v10.4L14 24.6 4 19.2V8.8L14 3.4Z"/>
+          <path d="M4 8.8 14 14.2l10-5.4M14 14.2v10.4"/>
+          <path d="M9.1 6.1 19.2 11.5v4.9"/>
+        </svg>
+        <span class="brand-text">
+          <strong>estoque</strong>
+          <span>controle de estoque</span>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="Principal">
+        <a class="nav-item" href="#/painel" data-route="painel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1.6"/>
+            <rect x="14" y="3" width="7" height="5" rx="1.6"/>
+            <rect x="3" y="16" width="7" height="5" rx="1.6"/>
+            <rect x="14" y="12" width="7" height="9" rx="1.6"/>
+          </svg>
+          <span>Painel</span>
+        </a>
+        <a class="nav-item" href="#/produtos" data-route="produtos">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 8.4v7.2L12 21l-9-5.4V8.4L12 3l9 5.4Z"/>
+            <path d="M3 8.4 12 14l9-5.6M12 14v7"/>
+          </svg>
+          <span>Produtos</span>
+          <span class="nav-badge" id="nav-low" hidden></span>
+        </a>
+        <a class="nav-item" href="#/movimentacoes" data-route="movimentacoes">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 20V5m0 0L4.6 8.4M8 5l3.4 3.4"/>
+            <path d="M16 4v15m0 0 3.4-3.4M16 19l-3.4-3.4"/>
+          </svg>
+          <span>Movimentações</span>
+        </a>
+        <a class="nav-item" href="#/categorias" data-route="categorias">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 12.1V5.6a2.1 2.1 0 0 1 2.1-2.1h6.5a2 2 0 0 1 1.4.6l7.3 7.3a2 2 0 0 1 0 2.8l-6.2 6.2a2 2 0 0 1-2.8 0L4.1 13.5a2 2 0 0 1-.6-1.4Z"/>
+            <circle cx="8.1" cy="8.1" r="1.3"/>
+          </svg>
+          <span>Categorias</span>
+        </a>
+        <a class="nav-item" href="#/usuarios" data-route="usuarios">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+            <circle cx="9" cy="7" r="4"/>
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+            <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+          </svg>
+          <span>Usuários</span>
+        </a>
+        <a class="nav-item" href="#/auditoria" data-route="auditoria">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+          <span>Auditoria</span>
+        </a>
+        <a class="nav-item" href="#/backup" data-route="backup">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 8v13H3V8"/>
+            <path d="M1 3h22v5H1z"/>
+            <path d="M10 12h4"/>
+          </svg>
+          <span>Backup</span>
+        </a>
+      </nav>
+
+      <div class="rail-foot">
+        <div class="sync" id="sync" role="status" aria-live="polite">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span id="sync-text">Conectando…</span>
+        </div>
+        <div class="user-menu" id="user-menu">
+          <button class="operator user-btn" id="user-btn" type="button" data-action="logout" hidden title="Sair da conta">
+            <span class="avatar" id="user-avatar" aria-hidden="true">?</span>
+            <span class="operator-text">
+              <span>Usuário logado</span>
+              <strong id="user-name">Carregando…</strong>
+            </span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+              <polyline points="16 17 21 12 16 7"/>
+              <line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+          </button>
+          <button class="operator user-btn" id="change-password-btn" type="button" data-action="change-password" hidden title="Alterar sua senha">
+            <span class="avatar" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="16" height="16">
+                <rect x="3" y="11" width="18" height="11" rx="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </span>
+            <span class="operator-text">
+              <span>Segurança</span>
+              <strong>Alterar senha</strong>
+            </span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main" id="view" tabindex="-1"></main>
+  </div>
+
+  <nav class="bottom-nav" aria-label="Principal">
+    <a href="#/painel" data-route="painel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="7" height="9" rx="1.6"/>
+        <rect x="14" y="3" width="7" height="5" rx="1.6"/>
+        <rect x="3" y="16" width="7" height="5" rx="1.6"/>
+        <rect x="14" y="12" width="7" height="9" rx="1.6"/>
+      </svg>
+      <span>Painel</span>
+    </a>
+    <a href="#/produtos" data-route="produtos">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 8.4v7.2L12 21l-9-5.4V8.4L12 3l9 5.4Z"/>
+        <path d="M3 8.4 12 14l9-5.6M12 14v7"/>
+      </svg>
+      <span>Produtos</span>
+    </a>
+    <a href="#/movimentacoes" data-route="movimentacoes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 20V5m0 0L4.6 8.4M8 5l3.4 3.4"/>
+        <path d="M16 4v15m0 0 3.4-3.4M16 19l-3.4-3.4"/>
+      </svg>
+      <span>Movimentos</span>
+    </a>
+    <a href="#/categorias" data-route="categorias">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3.5 12.1V5.6a2.1 2.1 0 0 1 2.1-2.1h6.5a2 2 0 0 1 1.4.6l7.3 7.3a2 2 0 0 1 0 2.8l-6.2 6.2a2 2 0 0 1-2.8 0L4.1 13.5a2 2 0 0 1-.6-1.4Z"/>
+        <circle cx="8.1" cy="8.1" r="1.3"/>
+      </svg>
+      <span>Categorias</span>
+    </a>
+    <a href="#/usuarios" data-route="usuarios">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+        <circle cx="9" cy="7" r="4"/>
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+        <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+      </svg>
+      <span>Usuários</span>
+    </a>
+    <a href="#/auditoria" data-route="auditoria">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+        <path d="M3 3v5h5"/>
+        <path d="M12 7v5l3 2"/>
+      </svg>
+      <span>Auditoria</span>
+    </a>
+    <a href="#/backup" data-route="backup">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 8v13H3V8"/>
+        <path d="M1 3h22v5H1z"/>
+        <path d="M10 12h4"/>
+      </svg>
+      <span>Backup</span>
+    </a>
+  </nav>
+
+  <datalist id="people-list"></datalist>
+  <div id="print-sheet" class="print-sheet" aria-hidden="true"></div>
+  <div id="overlays"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+# Banco de dados e dados do sistema (não versionar - cada cliente tem o seu)
+data/
+data_backup/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Cookies de sessão antigos (remover antes de entregar)
+cookies*.txt
+*.txt
+
+# Backups gerados localmente
+backups/
+
+# Logs
+logs/
+
+# Dependências (se houver no futuro)
+node_modules/
+
+# Arquivos temporários
+*.tmp
+*.temp
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

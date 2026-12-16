@@ -1,0 +1,15 @@
+{
+  "name": "estoque",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sistema de controle de estoque para uso em rede local",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node scripts/seed.js",
+    "test:api": "node scripts/smoke-test.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
