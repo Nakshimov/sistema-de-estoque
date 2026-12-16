@@ -59,9 +59,9 @@ export function usersView() {
 }
 
 function roleBadge(role) {
-  return role === 'admin'
-    ? '<span class="badge badge-warn">Administrador</span>'
-    : '<span class="badge badge-in">Funcionário</span>';
+  if (role === 'admin') return '<span class="badge badge-warn">Administrador</span>';
+  if (role === 'supervisor') return '<span class="badge badge-warn">Supervisor</span>';
+  return '<span class="badge badge-in">Funcionário</span>';
 }
 
 function userRow(user, currentUserId) {
