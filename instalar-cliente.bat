@@ -99,9 +99,16 @@ echo [3/4] Iniciando o servidor...
 start "" cmd /c "cd /d "%PROJETO%" && npm start"
 
 :: -----------------------------------------------------------
-:: 4. Pronto
+:: 4. Verifica a rede (IP, firewall, acesso)
 :: -----------------------------------------------------------
-echo [4/4] Concluido!
+echo [4/4] Verificando a rede...
+powershell -ExecutionPolicy Bypass -File "%PROJETO%\scripts\verificar-rede.ps1"
+echo.
+
+:: -----------------------------------------------------------
+:: 5. Pronto
+:: -----------------------------------------------------------
+echo [5/5] Concluido!
 echo.
 echo O servidor de estoque esta sendo iniciado.
 echo Aguarde alguns segundos e abra o navegador em:
