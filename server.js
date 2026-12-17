@@ -6,6 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const store = require('./src/db');
 const log = require('./src/logger');
+const licenca = require('./src/licenca');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -97,6 +98,55 @@ function sendJson(res, status, payload) {
     'Cache-Control': 'no-store',
   });
   res.end(body);
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[char]));
+}
+
+function sendBlockedPage(req, res) {
+  const message = escapeHtml(licenca.mensagem());
+  const body = `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<title>Sistema desativado</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #f3f5f4; color: #1c2a24; text-align: center;
+  }
+  main { max-width: 440px; background: #fff; border: 1px solid #d9e2dd; border-radius: 14px; padding: 32px 28px; box-shadow: 0 8px 24px rgba(20, 40, 30, .07); }
+  h1 { margin: 0 0 12px; font-size: 1.4rem; }
+  p { margin: 0; color: #44554d; line-height: 1.5; }
+  small { display: block; margin-top: 18px; color: #7a8a82; font-size: .82rem; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Sistema desativado</h1>
+    <p>${message}</p>
+    <small>Esta tela volta ao normal automaticamente quando o acesso for reativado.</small>
+  </main>
+</body>
+</html>`;
+  res.writeHead(503, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'Retry-After': '60',
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 function fileStamp(date = new Date()) {
@@ -691,6 +741,8 @@ function runRetentionCheck(label = '') {
   }
 }
 
+licenca.aoMudar(() => broadcast('licenca'));
+
 const server = http.createServer((req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
@@ -701,6 +753,13 @@ const server = http.createServer((req, res) => {
     url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   } catch {
     return sendJson(res, 400, { error: 'Endereço inválido.' });
+  }
+
+  if (licenca.estaBloqueado()) {
+    if (url.pathname.startsWith('/api/') || (req.method !== 'GET' && req.method !== 'HEAD')) {
+      return sendJson(res, 503, { error: licenca.mensagem() });
+    }
+    return sendBlockedPage(req, res);
   }
 
   if (url.pathname.startsWith('/api/')) {
@@ -741,6 +800,8 @@ server.on('error', (error) => {
 });
 
 server.listen(PORT, HOST, () => {
+  licenca.iniciar();
+
   const loopbackOnly = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
   const addresses = [];
   if (!loopbackOnly) {

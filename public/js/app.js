@@ -632,7 +632,18 @@ function connectEvents() {
     updateChrome();
   });
 
-  source.addEventListener('change', () => {
+  source.addEventListener('change', (event) => {
+    // Se a licença foi bloqueada/liberada, recarrega a página para mostrar a
+    // tela correta (desativado ou sistema normal).
+    try {
+      const data = JSON.parse(event.data || '{}');
+      if (data.type === 'licenca') {
+        location.reload();
+        return;
+      }
+    } catch {
+      /* evento sem dados válidos: segue com a sincronização normal */
+    }
     // Sempre sincroniza: o custo de uma busca extra é menor do que perder
     // uma alteração feita em outro computador.
     scheduleSync();
