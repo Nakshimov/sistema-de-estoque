@@ -5,9 +5,9 @@ categorias, entradas e saídas com horário e responsável, saldo calculado pela
 movimentações, busca por prefixo e atualização em tempo real entre os
 computadores da empresa.
 
-Roda inteiramente no computador servidor. Não usa nuvem, assinatura, API paga
-nem banco de dados externo. O único custo é o computador que já vai hospedar o
-sistema.
+Roda inteiramente no computador servidor. Os dados de estoque ficam apenas no
+banco local; a única chamada externa é a checagem diária de licença descrita
+mais abaixo. Não há assinatura, API paga nem banco de dados externo.
 
 Não é necessário rodar `npm install`: o projeto não tem dependências externas.
 
@@ -65,7 +65,39 @@ Execute com o botão direito e escolha **Executar como administrador**.
 No servidor: `http://localhost:3000`  
 Nos outros computadores: `http://IP-DO-SERVIDOR:3000`
 
-Todos devem estar na mesma rede local. Não é necessária internet.
+Todos devem estar na mesma rede local. A internet é usada apenas para a
+checagem diária de licença do fornecedor; se ela faltar, o sistema continua
+funcionando com o último estado conhecido (veja abaixo).
+
+## Licença e bloqueio remoto
+
+O servidor verifica a licença uma vez por dia (e ao iniciar) em um Worker da
+Cloudflare. A checagem envia apenas o identificador da instalação e o nome do
+computador; nenhum dado de estoque sai do computador.
+
+- **Sem internet**: mantém o último estado conhecido, sem prazo de expiração
+  offline. Na primeira execução, considera-se ativo.
+- **Bloqueado**: as páginas exibem a tela "Sistema desativado" e a API responde
+  503 com a mensagem definida pelo fornecedor. O servidor continua rodando para
+  poder ser reativado remotamente na checagem seguinte.
+- **Vitalício**: o fornecedor pode liberar manualmente ou a instalação é
+  liberada automaticamente após 14 dias (ajustável no painel). Depois que o
+  computador recebe a confirmação de vitalício, as checagens param para sempre
+  e o sistema funciona sem internet.
+- O identificador da instalação fica dentro de `data\estoque.db` (tabela
+  `meta`); o último estado fica em `data\licenca.json`.
+
+Painel do fornecedor:
+<https://estoque-licenca.nakshimov-estoque.workers.dev/admin>
+(o token de acesso não é versionado; guarde-o fora da pasta distribuída aos
+clientes).
+
+Variáveis de ambiente opcionais (úteis em testes):
+
+- `ESTOQUE_LICENCA_URL` — sobrescreve o endereço do Worker (`off` ou `0`
+  desativa a checagem).
+- `ESTOQUE_LICENCA_INTERVALO_SEG` — intervalo entre checagens em segundos
+  (padrão `86400`, mínimo `5`).
 
 ## Usuários e permissões
 
@@ -104,9 +136,9 @@ npm run test:api
 - Servidor HTTP e SQLite vêm embutidos no Node.js.
 - Interface feita em HTML, CSS e JavaScript puros, sem frameworks.
 - Fontes incluídas no próprio projeto, sem CDN.
-- Nenhuma chamada para serviços externos, nenhuma chave de API e nenhum
-  cadastro em nuvem.
-- Os dados ficam no computador da empresa.
+- A checagem de licença usa o plano gratuito da Cloudflare (Worker + D1),
+  dentro dos limites diários gratuitos.
+- Os dados do estoque ficam no computador da empresa.
 
 ## Segurança
 
@@ -116,6 +148,9 @@ Não exponha a porta 3000 diretamente na internet e não faça redirecionamento 
 porta no roteador. Para acesso remoto, use a VPN da empresa ou uma solução de
 acesso remoto já aprovada pelo TI.
 
+A checagem de licença sai por HTTPS e envia somente o identificador da
+instalação e o nome do computador.
+
 ## Estrutura do projeto
 
 ```text
@@ -123,6 +158,8 @@ server.js                       servidor HTTP, API e eventos em tempo real
 src/db.js                       banco SQLite, regras de negócio, backups e retenção
 src/logger.js                   log em arquivo com rotação
 src/csv.js                      exportação CSV
+src/licenca.js                  checagem diária de licença remota
+cloudflare/licenca/             Worker + D1 do fornecedor (painel de bloqueio)
 public/                         interface (HTML, CSS, JavaScript e fontes)
 scripts/seed.js                 dados de demonstração
 scripts/smoke-test.mjs          teste da API

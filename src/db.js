@@ -1505,6 +1505,11 @@ db.exec(`
   );
 `);
 
+// Identificador da instalação usado pela licença remota. Fica no banco local
+// para que apagar o banco apague a instalação; backups não o carregam e uma
+// restauração nunca altera o identificador do computador atual.
+const LICENCA_META_KEY = 'licenca_instalacao_id';
+
 function metaGet(key) {
   const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
   return row ? row.value : null;
@@ -1642,7 +1647,7 @@ function buildSnapshot(date = new Date()) {
       SELECT id, at, user_id, username, user_name, action, entity_type, entity_id, summary, details
         FROM audit_log ORDER BY id
     `).all(),
-    meta: db.prepare('SELECT key, value FROM meta ORDER BY key').all(),
+    meta: db.prepare('SELECT key, value FROM meta WHERE key <> ? ORDER BY key').all(LICENCA_META_KEY),
   };
 
   return {
@@ -1973,7 +1978,7 @@ function readSqliteBackup(filePath) {
           }))
         : [],
       meta: hasMeta
-        ? source.prepare('SELECT key, value FROM meta ORDER BY key').all().map((row) => ({
+        ? source.prepare('SELECT key, value FROM meta WHERE key <> ? ORDER BY key').all(LICENCA_META_KEY).map((row) => ({
           key: row.key,
           value: row.value,
         }))
@@ -2026,6 +2031,7 @@ function readSnapshotFile(filePath) {
 
 function applySnapshot(snapshot) {
   const data = snapshot.data;
+  const currentInstallId = metaGet(LICENCA_META_KEY);
   try {
     return transaction(() => {
       db.exec(`
@@ -2099,7 +2105,11 @@ function applySnapshot(snapshot) {
 
       const insertMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
       for (const row of data.meta) {
+        if (row.key === LICENCA_META_KEY) continue;
         insertMeta.run(row.key, row.value);
+      }
+      if (currentInstallId) {
+        insertMeta.run(LICENCA_META_KEY, currentInstallId);
       }
 
       const fkErrors = db.prepare('PRAGMA foreign_key_check').all();
@@ -2451,5 +2461,8 @@ module.exports = {
   runWeeklyBackupIfNeeded,
   getBackupStatus,
   backupKeepWeeks,
+  LICENCA_META_KEY,
+  metaGet,
+  metaSet,
   close,
 };
