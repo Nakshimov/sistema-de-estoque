@@ -12,6 +12,9 @@ export default {
         return await status(env, url);
       }
       if (url.pathname === '/admin') {
+        if (request.method !== 'GET' && request.method !== 'POST') {
+          return json({ error: 'Método não permitido.' }, 405);
+        }
         return await admin(request, env, url);
       }
       if (url.pathname === '/health') {
@@ -35,6 +38,7 @@ function json(payload, status = 200) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }
@@ -45,9 +49,10 @@ function html(body, status = 200, extraHeaders = {}) {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
       ...extraHeaders,
     },
   });
@@ -85,22 +90,28 @@ function cookieHeader(token, maxAge = 31536000) {
   return `${COOKIE_ADMIN}=${token}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 }
 
+const FORMATADOR_DATA = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  dateStyle: 'short',
+  timeStyle: 'short',
+});
+
 function formatarData(ms) {
-  if (!ms) return '—';
+  const numero = Number(ms);
+  if (!ms || !Number.isFinite(numero)) return '—';
+  const data = new Date(numero);
+  if (Number.isNaN(data.getTime())) return '—';
   try {
-    return new Intl.DateTimeFormat('pt-BR', {
-      timeZone: 'America/Sao_Paulo',
-      dateStyle: 'short',
-      timeStyle: 'short',
-    }).format(new Date(Number(ms)));
+    return FORMATADOR_DATA.format(data);
   } catch {
-    return new Date(Number(ms)).toISOString();
+    return data.toISOString();
   }
 }
 
 function tempoRelativo(ms, agora) {
-  if (!ms) return '';
-  const diff = Math.max(0, agora - Number(ms));
+  const numero = Number(ms);
+  if (!ms || !Number.isFinite(numero)) return '';
+  const diff = Math.max(0, agora - numero);
   const minutos = Math.floor(diff / 60000);
   if (minutos < 1) return 'agora';
   if (minutos < 60) return `há ${minutos} min`;
@@ -156,6 +167,9 @@ async function status(env, url) {
        ON CONFLICT(id) DO NOTHING`
     ).bind(id, nome, liberarEm, agora, agora, agora).run();
     inst = await env.DB.prepare('SELECT * FROM instalacoes WHERE id = ?').bind(id).first();
+  }
+  if (!inst) {
+    return json({ error: 'Não foi possível registrar a instalação.' }, 500);
   }
 
   let permanente = inst.permanente ? 1 : 0;
@@ -255,6 +269,14 @@ async function admin(request, env, url) {
   return html(await renderAdmin(env));
 }
 
+function lerDias(valor) {
+  const texto = String(valor ?? '').trim();
+  if (!texto) return null;
+  const numero = Number(texto);
+  if (!Number.isFinite(numero) || numero < 0) return null;
+  return Math.min(3650, Math.floor(numero));
+}
+
 async function executarAcao(env, form) {
   const acao = String(form.get('acao') || '');
   const id = String(form.get('id') || '').trim();
@@ -263,8 +285,10 @@ async function executarAcao(env, form) {
   switch (acao) {
     case 'bloquear':
       if (!id) return;
+      // O prazo automático é preservado: enquanto bloqueada ele não dispara,
+      // e volta a valer se a instalação for desbloqueada.
       await env.DB.prepare(
-        'UPDATE instalacoes SET bloqueado = 1, liberar_em = NULL, atualizado_em = ? WHERE id = ?'
+        'UPDATE instalacoes SET bloqueado = 1, atualizado_em = ? WHERE id = ?'
       ).bind(agora, id).run();
       break;
     case 'desbloquear':
@@ -287,7 +311,8 @@ async function executarAcao(env, form) {
       break;
     case 'definir_prazo': {
       if (!id) return;
-      const dias = Math.max(0, Math.min(3650, Math.floor(Number(form.get('dias')) || 0)));
+      const dias = lerDias(form.get('dias'));
+      if (dias === null) return;
       const liberarEm = dias > 0 ? agora + dias * DIA_MS : null;
       await env.DB.prepare(
         'UPDATE instalacoes SET liberar_em = ?, atualizado_em = ? WHERE id = ?'
@@ -301,9 +326,9 @@ async function executarAcao(env, form) {
       await setConfig(env, 'global_ativo', '1');
       break;
     case 'salvar_config': {
-      const dias = Math.max(0, Math.min(3650, Math.floor(Number(form.get('auto_dias')) || 0)));
+      const dias = lerDias(form.get('auto_dias'));
       const mensagem = String(form.get('mensagem') || '').trim().slice(0, 300) || MENSAGEM_PADRAO;
-      await setConfig(env, 'auto_liberar_dias', String(dias));
+      if (dias !== null) await setConfig(env, 'auto_liberar_dias', String(dias));
       await setConfig(env, 'mensagem_bloqueio', mensagem);
       break;
     }
@@ -313,7 +338,7 @@ async function executarAcao(env, form) {
 function paginaSimples(mensagem) {
   return `<!doctype html>
 <html lang="pt-BR">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>Estoque · Licenças</title>
 <style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}p{font-size:1.05rem}</style>
 </head>
@@ -327,6 +352,7 @@ function paginaLogin(erro) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
 <title>Estoque · Controle de licenças</title>
 <style>
   :root { color-scheme: light; }
@@ -383,41 +409,44 @@ async function renderAdmin(env) {
   const vitalicias = instalacoes.filter((item) => !item.bloqueado && item.permanente).length;
 
   const linhas = instalacoes.map((item) => {
-    const bloqueado = Boolean(item.bloqueado) || !config.globalAtivo;
-    const permanente = !bloqueado && Boolean(item.permanente);
+    const bloqueadoIndividual = Boolean(item.bloqueado);
+    const bloqueadoGlobal = !config.globalAtivo;
+    const bloqueado = bloqueadoIndividual || bloqueadoGlobal;
+    const vitalicio = Boolean(item.permanente);
     let statusLabel = 'Ativo';
     let statusClass = 'ok';
     if (bloqueado) {
-      statusLabel = item.bloqueado ? 'Bloqueado' : 'Bloqueado (global)';
+      statusLabel = bloqueadoIndividual ? 'Bloqueado' : 'Bloqueado (global)';
       statusClass = 'bad';
-    } else if (permanente) {
+    } else if (vitalicio) {
       statusLabel = 'Vitalício';
       statusClass = 'vital';
     }
 
     let prazoTexto = '—';
-    if (permanente) {
+    if (vitalicio) {
       prazoTexto = 'Vitalício (sem checagens)';
     } else if (item.liberar_em) {
       const restamDias = Math.max(0, Math.ceil((Number(item.liberar_em) - agora) / DIA_MS));
       prazoTexto = `${formatarData(item.liberar_em)} (${restamDias === 0 ? 'libera na próxima checagem' : `em ${restamDias} dia${restamDias === 1 ? '' : 's'}`})`;
+      if (bloqueadoIndividual) prazoTexto += ' · não libera enquanto bloqueado';
     }
 
     const acoes = [];
-    if (bloqueado) {
+    if (bloqueadoIndividual) {
       acoes.push(`<form method="POST" action="/admin">
         <input type="hidden" name="acao" value="desbloquear">
         <input type="hidden" name="id" value="${esc(item.id)}">
         <button class="btn" type="submit">Desbloquear</button>
       </form>`);
-    } else {
+    } else if (!vitalicio) {
       acoes.push(`<form method="POST" action="/admin">
         <input type="hidden" name="acao" value="bloquear">
         <input type="hidden" name="id" value="${esc(item.id)}">
         <button class="btn danger" type="submit">Bloquear</button>
       </form>`);
     }
-    if (permanente) {
+    if (vitalicio) {
       acoes.push(`<form method="POST" action="/admin" class="inline">
         <input type="hidden" name="acao" value="cancelar_vitalicio">
         <input type="hidden" name="id" value="${esc(item.id)}">
@@ -460,6 +489,7 @@ async function renderAdmin(env) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
 <title>Estoque · Controle de licenças</title>
 <style>
   :root { color-scheme: light; }
@@ -584,7 +614,7 @@ async function renderAdmin(env) {
         <tbody>${corpoTabela}</tbody>
       </table>
     </div>
-    <div class="nota">A checagem é diária (e ao ligar o servidor). Bloqueio e liberação valem na próxima checagem. "Liberar vitalício" faz o sistema parar de checar após receber a confirmação e não pode ser desfeito remotamente depois disso.</div>
+    <div class="nota">A checagem é diária (e ao ligar o servidor). Bloqueio e liberação valem na próxima checagem. Bloquear não apaga o prazo automático, mas ele não dispara enquanto a instalação estiver bloqueada. "Liberar vitalício" faz o sistema parar de checar após receber a confirmação e não pode ser desfeito remotamente depois disso.</div>
   </div>
 </div>
 </body>

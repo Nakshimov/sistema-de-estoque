@@ -20,10 +20,13 @@ Cloudflare (Workers Free + D1 Free).
 - Instalação nova recebe `liberar_em = agora + auto_liberar_dias`. Quando o
   prazo vence e ela não está bloqueada, o próximo `/status` devolve
   `permanente: true`; o cliente para de checar para sempre.
-- Bloquear uma instalação zera `liberar_em` (desbloquear depois não libera
-  sozinho; use "Liberar vitalício" ou defina um novo prazo).
-- "Cancelar vitalício" só tem efeito antes de o cliente receber
-  `permanente: true`; depois disso não há como bloquear remotamente.
+- Bloquear não apaga `liberar_em`: enquanto bloqueada a liberação automática
+  não dispara; se for desbloqueada antes do prazo, ele continua valendo (se o
+  prazo já tiver vencido, a próxima checagem libera; use "Definir prazo" para
+  dar um novo prazo).
+- Em instalações vitalícias o painel não oferece "Bloquear", apenas "Cancelar
+  vitalício", que só tem efeito antes de o cliente receber `permanente: true`;
+  depois disso não há como bloquear remotamente.
 
 ## Publicar / atualizar
 
