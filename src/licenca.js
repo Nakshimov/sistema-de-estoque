@@ -7,7 +7,9 @@
    sistema segue funcionando para sempre, sem internet.
 
    Sem internet (ou se o Worker não responder), mantém o último estado salvo
-   em data/licenca.json; não existe prazo de expiração offline. */
+   em data/licenca.json (gravação atômica); não existe prazo de expiração
+   offline. O endereço pode ser sobrescrito por ESTOQUE_LICENCA_URL; se for a
+   raiz do Worker, "/status" é acrescentado automaticamente. */
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,8 +21,11 @@ const log = require('./logger');
 const URL_PADRAO = 'https://estoque-licenca.nakshimov-estoque.workers.dev/status';
 const INTERVALO_PADRAO_SEG = 24 * 60 * 60; // 1 dia (mais uma checagem ao iniciar)
 const INTERVALO_MINIMO_SEG = 5;
+const INTERVALO_MAXIMO_SEG = 3650 * 24 * 60 * 60; // alinhado ao máximo do painel
+const MAX_TIMEOUT_MS = 2 ** 31 - 1; // limite seguro de setTimeout no Node
 const MENSAGEM_PADRAO = 'Sistema desativado. Entre em contato com o fornecedor.';
 const META_ID = store.LICENCA_META_KEY || 'licenca_instalacao_id';
+const ID_RE = /^[a-zA-Z0-9_-]{6,64}$/;
 const DATA_DIR = path.dirname(store.DB_PATH);
 const STATE_FILE = path.join(DATA_DIR, 'licenca.json');
 
@@ -34,6 +39,7 @@ const estado = {
 };
 
 let temporizador = null;
+let proximaChecagem = 0;
 let verificando = false;
 let iniciado = false;
 const ouvintes = [];
@@ -51,7 +57,7 @@ function urlServidor() {
 function intervaloMs() {
   const segundos = Number(process.env.ESTOQUE_LICENCA_INTERVALO_SEG);
   if (Number.isFinite(segundos) && segundos >= INTERVALO_MINIMO_SEG) {
-    return Math.floor(segundos) * 1000;
+    return Math.floor(Math.min(segundos, INTERVALO_MAXIMO_SEG)) * 1000;
   }
   return INTERVALO_PADRAO_SEG * 1000;
 }
@@ -68,7 +74,7 @@ function idInstalacao() {
   } catch {
     id = '';
   }
-  if (!id) {
+  if (!ID_RE.test(id)) {
     id = crypto.randomBytes(6).toString('hex');
     try {
       store.metaSet(META_ID, id);
@@ -81,10 +87,19 @@ function idInstalacao() {
 }
 
 function salvar() {
+  const tempPath = `${STATE_FILE}.tmp-${process.pid}-${Date.now()}`;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(STATE_FILE, JSON.stringify(estado, null, 2), 'utf8');
+    fs.writeFileSync(tempPath, `${JSON.stringify(estado, null, 2)}\n`, 'utf8');
+    try {
+      fs.renameSync(tempPath, STATE_FILE);
+    } catch (error) {
+      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
+      fs.rmSync(STATE_FILE, { force: true });
+      fs.renameSync(tempPath, STATE_FILE);
+    }
   } catch (error) {
+    try { fs.rmSync(tempPath, { force: true }); } catch { /* ignora */ }
     log.error('[licenca] falha ao gravar estado da licença:', error.message);
   }
 }
@@ -96,17 +111,27 @@ function carregar() {
   estado.permanente = false;
   estado.ultimaVerificacao = null;
   estado.ultimoSucesso = null;
+  let texto = null;
   try {
-    const salvo = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-    if (salvo && salvo.id === estado.id) {
-      estado.bloqueado = salvo.bloqueado === true;
-      estado.mensagem = typeof salvo.mensagem === 'string' ? salvo.mensagem : '';
-      estado.permanente = salvo.permanente === true;
-      estado.ultimaVerificacao = salvo.ultimaVerificacao || null;
-      estado.ultimoSucesso = salvo.ultimoSucesso || null;
+    texto = fs.readFileSync(STATE_FILE, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      log.warn(`[licenca] não foi possível ler o estado salvo (${error.message}); usando o padrão.`);
     }
-  } catch {
-    /* primeira execução ou arquivo inválido: começa liberado */
+  }
+  if (texto) {
+    try {
+      const salvo = JSON.parse(texto);
+      if (salvo && salvo.id === estado.id) {
+        estado.bloqueado = salvo.bloqueado === true;
+        estado.mensagem = typeof salvo.mensagem === 'string' ? salvo.mensagem : '';
+        estado.permanente = salvo.permanente === true;
+        estado.ultimaVerificacao = typeof salvo.ultimaVerificacao === 'string' ? salvo.ultimaVerificacao : null;
+        estado.ultimoSucesso = typeof salvo.ultimoSucesso === 'string' ? salvo.ultimoSucesso : null;
+      }
+    } catch {
+      log.warn('[licenca] estado salvo inválido; usando o padrão (ativo).');
+    }
   }
   if (estado.permanente) estado.bloqueado = false;
 }
@@ -124,9 +149,36 @@ function notificar() {
 
 function pararTimer() {
   if (temporizador) {
-    clearInterval(temporizador);
+    clearTimeout(temporizador);
     temporizador = null;
   }
+}
+
+/* setTimeout em etapas: intervalos maiores que ~24,8 dias estourariam o
+   limite de 32 bits do Node (e disparariam a cada 1 ms). */
+function agendarPasso() {
+  if (estado.permanente) return;
+  const restante = Math.max(0, proximaChecagem - Date.now());
+  const passo = Math.min(restante, MAX_TIMEOUT_MS);
+  temporizador = setTimeout(() => {
+    temporizador = null;
+    if (estado.permanente) return;
+    if (Date.now() < proximaChecagem) {
+      agendarPasso();
+      return;
+    }
+    verificar().finally(() => {
+      if (!estado.permanente) agendar();
+    });
+  }, passo);
+  temporizador.unref();
+}
+
+function agendar(intervalo = intervaloMs()) {
+  pararTimer();
+  if (estado.permanente) return;
+  proximaChecagem = Date.now() + intervalo;
+  agendarPasso();
 }
 
 async function verificar() {
@@ -135,7 +187,9 @@ async function verificar() {
   if (!base) return;
   verificando = true;
   try {
+    if (!estado.id) idInstalacao();
     const url = new URL(base);
+    if (url.pathname === '/' || url.pathname === '') url.pathname = '/status';
     url.searchParams.set('id', estado.id);
     url.searchParams.set('nome', os.hostname());
     const response = await fetch(url, {
@@ -203,9 +257,9 @@ function iniciar() {
   if (estado.bloqueado) {
     log.warn(`[licenca] instalação bloqueada (estado salvo): ${estado.mensagem || MENSAGEM_PADRAO}`);
   }
-  verificar();
-  temporizador = setInterval(verificar, intervaloMs());
-  temporizador.unref();
+  verificar().finally(() => {
+    if (!estado.permanente) agendar();
+  });
 }
 
 function aoMudar(ouvinte) {
