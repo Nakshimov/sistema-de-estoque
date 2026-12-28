@@ -551,6 +551,15 @@ function getUser(id) {
   return user;
 }
 
+const INITIAL_ADMIN = { username: 'admin', name: 'Administrador', role: 'admin', password: 'admin123' };
+
+/** Cria o administrador padrão somente quando o banco ainda não tem usuários. */
+function ensureInitialAdmin() {
+  const total = db.prepare('SELECT COUNT(*) AS total FROM users').get().total;
+  if (total > 0) return null;
+  return createUser(INITIAL_ADMIN, { role: 'admin', id: 0, username: 'sistema', name: 'Sistema' });
+}
+
 function createUser(input, actor) {
   if (actor.role !== 'admin') throw new AppError(403, 'Apenas o administrador pode criar usuários.');
   const username = cleanText(input.username, 50).toLowerCase();
@@ -2433,6 +2442,7 @@ module.exports = {
   listPeople,
   listUsers,
   getUser,
+  ensureInitialAdmin,
   createUser,
   updateUser,
   changePassword,

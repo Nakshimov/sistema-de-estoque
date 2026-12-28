@@ -16,6 +16,11 @@ const MAX_RESTORE_BODY = 96 * 1024 * 1024;
 const SESSION_COOKIE = 'estoque_session';
 const sseClients = new Set();
 
+const initialAdmin = store.ensureInitialAdmin();
+if (initialAdmin) {
+  log.warn('[estoque] banco sem usuários: administrador inicial criado (usuário admin, senha admin123). Troque a senha após o primeiro acesso.');
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',

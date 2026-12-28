@@ -36,6 +36,12 @@ Não é necessário rodar `npm install`: o projeto não tem dependências extern
 5. Deixe essa janela aberta enquanto o sistema estiver em uso.
 6. Nos outros computadores, abra o endereço **Na rede** no navegador.
 
+No primeiro uso, quando ainda não há nenhum usuário no banco, o sistema cria
+automaticamente o administrador padrão: usuário `admin` e senha `admin123`.
+Troque a senha logo após o primeiro acesso. Cada computador tem o seu próprio
+banco local em `data\estoque.db` (a pasta `data` não vai para o Git); para levar
+usuários e dados para outro computador, use backup e restauração.
+
 ### Instalar como serviço do Windows (recomendado)
 
 Para o servidor iniciar automaticamente com o Windows, abra o **PowerShell como
