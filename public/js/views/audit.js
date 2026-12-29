@@ -1,6 +1,6 @@
 'use strict';
 
-/* Auditoria: histórico de ações administrativas e de estoque (somente admin). */
+/* Auditoria: histórico de ações administrativas e de estoque (admin e supervisor). */
 
 import {
   state, esc, num, icon, api, toast, fmt, isAdminOrSupervisor as isAdmin,
@@ -77,7 +77,7 @@ export function auditView() {
         <div class="empty">
           <div class="empty-icon">${icon('alert')}</div>
           <h3>Acesso restrito</h3>
-          <p>Apenas o administrador pode consultar a auditoria.</p>
+          <p>Apenas o administrador ou supervisor pode consultar a auditoria.</p>
         </div>
       </section>`;
   }

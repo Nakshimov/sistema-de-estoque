@@ -682,5 +682,72 @@ check('backup exige login', backupNoAuth.status === 401);
 const backupTraversal = await call('/api/backups/..%2F..%2Festoque.db', { method: 'DELETE', cookie: activeCookie });
 check('bloqueia path traversal em backup', backupTraversal.status >= 400);
 
+/* Regressões de validação e permissões ------------------------------- */
+
+// Login com payloads malformados
+const badLoginArray = await call('/api/auth/login', { method: 'POST', body: { username: ['admin'], password: 'admin123' } });
+check('login rejeita username array', badLoginArray.status === 400, `status ${badLoginArray.status}`);
+const badLoginNoPass = await call('/api/auth/login', { method: 'POST', body: { username: 'admin' } });
+check('login rejeita sem senha', badLoginNoPass.status === 400, `status ${badLoginNoPass.status}`);
+const badLoginArrayBody = await call('/api/auth/login', { method: 'POST', body: [] });
+check('login rejeita corpo array', badLoginArrayBody.status === 400, `status ${badLoginArrayBody.status}`);
+
+// userId inválido na troca de senha
+const badPwUserId = await call('/api/auth/password', { method: 'POST', body: { userId: true, newPassword: 'NovaSenha123' }, cookie: activeCookie });
+check('troca de senha rejeita userId booleano', badPwUserId.status === 400, `status ${badPwUserId.status}`);
+
+// Papel inválido ao editar usuário (não deve virar 500)
+const invalidRoleEdit = await call('/api/users/1', { method: 'PATCH', body: { role: 'root' }, cookie: activeCookie });
+check('edição de usuário com papel inválido retorna 400', invalidRoleEdit.status === 400, `status ${invalidRoleEdit.status} ${JSON.stringify(invalidRoleEdit.data)}`);
+// Único admin não pode se rebaixar
+const demoteSelf = await call('/api/users/1', { method: 'PATCH', body: { role: 'funcionario' }, cookie: activeCookie });
+check('único admin não pode se rebaixar', demoteSelf.status === 400, `status ${demoteSelf.status}`);
+
+// Paginação com valores não inteiros é normalizada
+const badPagination = await call('/api/movements?limit=1.5&offset=2.7', { cookie: activeCookie });
+check('paginação fracionária normaliza para inteiros', badPagination.status === 200 && Number.isInteger(badPagination.data?.limit) && Number.isInteger(badPagination.data?.offset), `status ${badPagination.status}`);
+
+// Produto mínimo para testes de quantidade/data inválidos
+const regProd = await call('/api/products', { method: 'POST', body: { name: `Produto QA ${suffix}`, unit: 'un' }, cookie: activeCookie });
+check('cria produto para validação', regProd.status === 201, JSON.stringify(regProd.data));
+const regPid = regProd.data?.id;
+
+const blankQty = await call('/api/movements', { method: 'POST', body: { productId: regPid, kind: 'in', quantity: '   ' }, cookie: activeCookie });
+check('movimentação rejeita quantidade em branco', blankQty.status === 400, `status ${blankQty.status}`);
+const boolQty = await call('/api/movements', { method: 'POST', body: { productId: regPid, kind: 'in', quantity: true }, cookie: activeCookie });
+check('movimentação rejeita quantidade booleano', boolQty.status === 400, `status ${boolQty.status}`);
+const badOccurredAt = await call('/api/inventory/adjust', { method: 'POST', body: { productId: regPid, countedQuantity: 5, reason: 'x', occurredAt: 'não-é-data' }, cookie: activeCookie });
+check('ajuste rejeita data inválida', badOccurredAt.status === 400, `status ${badOccurredAt.status}`);
+
+// Supervisor: lista backups, não restaura, edita o próprio perfil mantendo o papel
+const supName = `Supervisor QA ${suffix}`;
+const supCreate = await call('/api/users', { method: 'POST', body: { username: `qa.sup.${suffix}`, name: supName, password: 'SenhaQA123', role: 'supervisor' }, cookie: activeCookie });
+check('admin cria supervisor', supCreate.status === 201, JSON.stringify(supCreate.data));
+const supLogin = await call('/api/auth/login', { method: 'POST', body: { username: `qa.sup.${suffix}`, password: 'SenhaQA123' } });
+check('login supervisor', supLogin.status === 200 && supLogin.data?.user?.role === 'supervisor');
+const supCookie = supLogin.cookie;
+const supBackupList = await call('/api/backups', { cookie: supCookie });
+check('supervisor lista backups', supBackupList.status === 200, `status ${supBackupList.status}`);
+const supRestore = await call('/api/backups/restore', { method: 'POST', body: { name: 'x' }, cookie: supCookie });
+check('supervisor não restaura backup (403)', supRestore.status === 403, `status ${supRestore.status}`);
+const supPatchSelf = await call(`/api/users/${supCreate.data?.id}`, { method: 'PATCH', body: { name: supName, role: 'supervisor' }, cookie: supCookie });
+check('supervisor mantém o próprio papel ao editar', supPatchSelf.status === 200 && supPatchSelf.data?.role === 'supervisor', `status ${supPatchSelf.status} ${JSON.stringify(supPatchSelf.data)}`);
+
+// Caminhos estáticos perigosos
+const staticBad = await fetchRaw('/..%2F..%2Festoque.db');
+check('estático bloqueia path traversal', staticBad.status === 404, `status ${staticBad.status}`);
+const staticNull = await fetchRaw('/%00');
+check('estático bloqueia null byte', staticNull.status === 404, `status ${staticNull.status}`);
+
+// Corpo acima do limite retorna 413 JSON
+const bigRes = await fetch(`${BASE}/api/auth/login`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ username: 'a'.repeat(1100000), password: 'x' }),
+});
+const bigBody = await bigRes.text();
+const bigParsed = JSON.parse(bigBody);
+check('corpo acima do limite retorna 413 JSON', bigRes.status === 413 && typeof bigParsed.error === 'string', `${bigRes.status} ${bigBody.slice(0, 80)}`);
+
 console.log(`\n  ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -112,8 +112,10 @@ O sistema tem três papéis:
 - **Administrador** — gerencia tudo: produtos, categorias, usuários, backups,
   auditoria e exclusões.
 - **Supervisor** — mesmo acesso do admin para produtos, categorias,
-  movimentações, cancelamento, auditoria e backups, mas **não pode** criar,
-  editar, excluir ou alterar senha de outros usuários.
+  movimentações, cancelamento, auditoria e backups (criar, baixar, excluir e
+  limpar o histórico), mas **não pode** criar, editar, excluir ou alterar senha
+  de outros usuários, nem restaurar backups (a restauração é exclusiva do
+  administrador).
 - **Funcionário** — consulta o estoque e registra entradas, saídas e ajustes de
   inventário.
 

@@ -110,7 +110,7 @@ db.exec(`
 {
   const columns = db.prepare(`PRAGMA table_info(products)`).all();
   if (!columns.some((column) => column.name === 'stock_base')) {
-    db.exec('ALTER TABLE products ADD COLUMN stock_base INTEGER NOT NULL DEFAULT 0');
+    db.exec('ALTER TABLE products ADD COLUMN stock_base REAL NOT NULL DEFAULT 0');
   }
 }
 
@@ -208,6 +208,9 @@ const CATEGORY_COLORS = [
   '#2f6b4f', '#b4553a', '#a8791f', '#2f6570', '#7c3a4b',
   '#46518c', '#6b7233', '#5c5f5a', '#a8556f', '#8a7448',
 ];
+const ROLES = ['admin', 'supervisor', 'funcionario'];
+const MAX_PASSWORD_LENGTH = 200;
+const MAX_PBKDF2_ITERATIONS = 2000000;
 
 class AppError extends Error {
   constructor(status, message) {
@@ -245,10 +248,22 @@ function cleanBarcode(value) {
   return code ? code.slice(0, 64) : null;
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function requireObject(input, message = 'Dados inválidos.') {
+  if (!isPlainObject(input)) throw new AppError(400, message);
+  return input;
+}
+
 function toInteger(value, fallback, label, { min = 0, max = 1000000000 } = {}) {
   if (value === undefined || value === null || value === '') return fallback;
-  const number = Number(value);
-  if (!Number.isFinite(number) || !Number.isInteger(number)) {
+  let number;
+  if (typeof value === 'number') number = value;
+  else if (typeof value === 'string' && /^[+-]?\d+$/.test(value.trim())) number = Number(value.trim());
+  else number = NaN;
+  if (!Number.isSafeInteger(number)) {
     throw new AppError(400, `${label} precisa ser um número inteiro.`);
   }
   if (number < min) throw new AppError(400, `${label} não pode ser menor que ${min}.`);
@@ -268,9 +283,19 @@ function isDecimalUnit(unit) {
 
 function toQuantity(value, fallback, label, { min = 0, max = 1000000000, decimal = true } = {}) {
   if (value === undefined || value === null || value === '') return fallback;
-  let raw = value;
-  if (typeof raw === 'string') raw = raw.trim().replace(',', '.');
-  const number = Number(raw);
+  let number;
+  if (typeof value === 'number') {
+    number = value;
+  } else if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) throw new AppError(400, `${label} precisa ser um número.`);
+    if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) {
+      throw new AppError(400, `${label} precisa ser um número.`);
+    }
+    number = Number(text.replace(',', '.'));
+  } else {
+    throw new AppError(400, `${label} precisa ser um número.`);
+  }
   if (!Number.isFinite(number)) throw new AppError(400, `${label} precisa ser um número.`);
   if (!decimal && !Number.isInteger(number)) {
     throw new AppError(400, `${label} precisa ser um número inteiro para esta unidade.`);
@@ -285,13 +310,48 @@ function toQuantity(value, fallback, label, { min = 0, max = 1000000000, decimal
 }
 
 function toId(value, label = 'Registro') {
-  const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) throw new AppError(404, `${label} não encontrado.`);
+  let id = NaN;
+  if (typeof value === 'number') id = value;
+  else if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) id = Number(value.trim());
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AppError(404, `${label} não encontrado.`);
   return id;
+}
+
+function filterId(value, label) {
+  let id = NaN;
+  if (typeof value === 'number') id = value;
+  else if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) id = Number(value.trim());
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AppError(400, `${label} inválido.`);
+  return id;
+}
+
+function pageLimit(value, fallback, max) {
+  const text = String(value ?? '').trim();
+  const number = /^[+-]?\d+$/.test(text) ? Number(text) : NaN;
+  if (!Number.isSafeInteger(number)) return fallback;
+  return Math.min(Math.max(number, 1), max);
+}
+
+function pageOffset(value) {
+  const text = String(value ?? '').trim();
+  const number = /^[+-]?\d+$/.test(text) ? Number(text) : NaN;
+  if (!Number.isSafeInteger(number)) return 0;
+  return Math.max(number, 0);
 }
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function toIsoDate(value, label) {
+  let date;
+  if (value instanceof Date) date = value;
+  else if (typeof value === 'string' && value.trim()) date = new Date(value.trim());
+  else if (typeof value === 'number' && Number.isFinite(value)) date = new Date(value);
+  else throw new AppError(400, `${label} inválida.`);
+  const ms = date.getTime();
+  if (!Number.isFinite(ms)) throw new AppError(400, `${label} inválida.`);
+  return date.toISOString();
 }
 
 /* ------------------------------------------------------------------ */
@@ -305,19 +365,57 @@ const PBKDF2_KEYLEN = 32;
 const PBKDF2_DIGEST = 'sha256';
 
 function hashPassword(password) {
+  if (typeof password !== 'string' || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
+    throw new AppError(400, 'Senha inválida.');
+  }
   const salt = crypto.randomBytes(16);
   const hash = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST);
   return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${salt.toString('base64')}$${hash.toString('base64')}`;
 }
 
-function verifyPassword(password, storedHash) {
+/** Valida e decodifica um hash de senha no formato pbkdf2_sha256$iterações$salt$hash. */
+function parsePasswordHash(storedHash) {
+  if (typeof storedHash !== 'string' || storedHash.length > 512) return null;
   const parts = storedHash.split('$');
-  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return false;
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return null;
+  if (!/^\d{1,9}$/.test(parts[1])) return null;
   const iterations = Number(parts[1]);
+  if (!Number.isSafeInteger(iterations) || iterations < 1 || iterations > MAX_PBKDF2_ITERATIONS) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(parts[2]) || !/^[A-Za-z0-9+/]+={0,2}$/.test(parts[3])) return null;
   const salt = Buffer.from(parts[2], 'base64');
   const hash = Buffer.from(parts[3], 'base64');
-  const testHash = crypto.pbkdf2Sync(password, salt, iterations, hash.length, PBKDF2_DIGEST);
-  return crypto.timingSafeEqual(hash, testHash);
+  if (salt.length < 8 || salt.length > 64 || hash.length < 16 || hash.length > 64) return null;
+  if (salt.toString('base64') !== parts[2] || hash.toString('base64') !== parts[3]) return null;
+  return { iterations, salt, hash };
+}
+
+function verifyPassword(password, storedHash) {
+  if (typeof password !== 'string' || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
+    return false;
+  }
+  const parsed = parsePasswordHash(storedHash);
+  if (!parsed) return false;
+  try {
+    const testHash = crypto.pbkdf2Sync(
+      password, parsed.salt, parsed.iterations, parsed.hash.length, PBKDF2_DIGEST
+    );
+    return crypto.timingSafeEqual(parsed.hash, testHash);
+  } catch {
+    return false;
+  }
+}
+
+function validateNewPassword(password, message) {
+  if (typeof password !== 'string' || password.length < 4) {
+    throw new AppError(400, message);
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new AppError(400, 'A senha é grande demais.');
+  }
+  if (!password.trim()) {
+    throw new AppError(400, 'A senha não pode conter apenas espaços.');
+  }
+  return password;
 }
 
 function generateSessionId() {
@@ -524,8 +622,8 @@ function listAudit({ limit = 100, offset = 0, action = '', q = '' } = {}) {
     params.push(like, like, like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
-  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const safeLimit = pageLimit(limit, 100, 500);
+  const safeOffset = pageOffset(offset);
   const items = db.prepare(`
     SELECT id, at, user_id, username, user_name, action, entity_type, entity_id, summary, details
       FROM audit_log
@@ -560,20 +658,32 @@ function ensureInitialAdmin() {
   return createUser(INITIAL_ADMIN, { role: 'admin', id: 0, username: 'sistema', name: 'Sistema' });
 }
 
+function countAdmins() {
+  return db.prepare("SELECT COUNT(*) AS total FROM users WHERE role = 'admin'").get().total;
+}
+
 function createUser(input, actor) {
+  requireObject(input);
   if (actor.role !== 'admin') throw new AppError(403, 'Apenas o administrador pode criar usuários.');
+  if (typeof input.username !== 'string') throw new AppError(400, 'Informe o nome de usuário.');
   const username = cleanText(input.username, 50).toLowerCase();
   if (!username) throw new AppError(400, 'Informe o nome de usuário.');
   if (!/^[a-z0-9_.-]+$/.test(username)) throw new AppError(400, 'Nome de usuário inválido. Use apenas letras, números, ponto, _ e -.');
   if (stmt.userByUsername.get(username)) throw new AppError(409, 'Este nome de usuário já existe.');
 
+  if (typeof input.name !== 'string') throw new AppError(400, 'Informe o nome completo.');
   const name = cleanText(input.name, 80);
   if (!name) throw new AppError(400, 'Informe o nome completo.');
 
-  const role = input.role === 'admin' || input.role === 'supervisor' ? input.role : 'funcionario';
-  const password = input.password;
-  if (!password || password.length < 4) throw new AppError(400, 'A senha deve ter pelo menos 4 caracteres.');
+  let role = 'funcionario';
+  if (input.role !== undefined && input.role !== null && input.role !== '') {
+    if (typeof input.role !== 'string' || !ROLES.includes(input.role)) {
+      throw new AppError(400, 'Papel de usuário inválido.');
+    }
+    role = input.role;
+  }
 
+  const password = validateNewPassword(input.password, 'A senha deve ter pelo menos 4 caracteres.');
   const passwordHash = hashPassword(password);
   const info = stmt.insertUser.run(username, name, role, passwordHash, nowIso());
   const created = stmt.userById.get(Number(info.lastInsertRowid));
@@ -587,6 +697,7 @@ function createUser(input, actor) {
 }
 
 function updateUser(id, input, actor) {
+  requireObject(input);
   const user = stmt.userById.get(toId(id, 'Usuário'));
   if (!user) throw new AppError(404, 'Usuário não encontrado.');
 
@@ -595,15 +706,30 @@ function updateUser(id, input, actor) {
   if (actor.role !== 'admin' && actorId !== user.id) {
     throw new AppError(403, 'Você só pode editar seu próprio usuário.');
   }
-  // Somente admin pode alterar o cargo de outro usuário.
-  if (actor.role !== 'admin' && input.role) {
-    throw new AppError(403, 'Apenas o administrador pode alterar o cargo.');
-  }
 
-  const name = cleanText(input.name ?? user.name, 80);
+  const rawName = input.name === undefined ? user.name : input.name;
+  if (typeof rawName !== 'string') throw new AppError(400, 'Informe o nome completo.');
+  const name = cleanText(rawName, 80);
   if (!name) throw new AppError(400, 'Informe o nome completo.');
 
-  const role = actor.role === 'admin' && input.role ? input.role : user.role;
+  let role = user.role;
+  const roleProvided = input.role !== undefined && input.role !== null && input.role !== '';
+  if (roleProvided) {
+    if (typeof input.role !== 'string' || !ROLES.includes(input.role)) {
+      throw new AppError(400, 'Papel de usuário inválido.');
+    }
+    if (actor.role !== 'admin') {
+      if (input.role !== user.role) {
+        throw new AppError(403, 'Apenas o administrador pode alterar o cargo.');
+      }
+    } else {
+      role = input.role;
+    }
+  }
+  if (user.role === 'admin' && role !== 'admin' && countAdmins() <= 1) {
+    throw new AppError(400, 'É necessário manter pelo menos um administrador.');
+  }
+
   stmt.updateUser.run(name, role, user.id);
   const updated = stmt.userById.get(user.id);
   recordAudit(actor, {
@@ -633,16 +759,18 @@ function changePassword(id, currentPassword, newPassword, actor, currentSessionI
   // Trocar a própria senha exige informar a senha atual (mesmo para admin).
   // Admin só pode trocar a senha de OUTROS sem informar a senha atual.
   if (isSelf) {
-    if (!currentPassword) throw new AppError(400, 'Informe a senha atual.');
+    if (typeof currentPassword !== 'string' || !currentPassword) {
+      throw new AppError(400, 'Informe a senha atual.');
+    }
     const fullUser = stmt.userByUsername.get(user.username);
-    if (!verifyPassword(currentPassword, fullUser.password_hash)) {
+    if (!fullUser || !verifyPassword(currentPassword, fullUser.password_hash)) {
       // 400 (e não 401) para não confundir com sessão expirada no cliente.
       throw new AppError(400, 'Senha atual incorreta.');
     }
   }
 
-  if (!newPassword || newPassword.length < 4) throw new AppError(400, 'A nova senha deve ter pelo menos 4 caracteres.');
-  const passwordHash = hashPassword(newPassword);
+  const password = validateNewPassword(newPassword, 'A nova senha deve ter pelo menos 4 caracteres.');
+  const passwordHash = hashPassword(password);
   stmt.updateUserPassword.run(passwordHash, user.id);
 
   // Troca de senha encerra as outras sessões daquele usuário.
@@ -670,6 +798,9 @@ function deleteUser(id, actor) {
   if (!user) throw new AppError(404, 'Usuário não encontrado.');
   const actorId = actor.user_id ?? actor.id;
   if (user.id === actorId) throw new AppError(400, 'Você não pode excluir seu próprio usuário.');
+  if (user.role === 'admin' && countAdmins() <= 1) {
+    throw new AppError(400, 'É necessário manter pelo menos um administrador.');
+  }
 
   stmt.deleteUserSessions.run(user.id);
   stmt.deleteUser.run(user.id);
@@ -684,9 +815,18 @@ function deleteUser(id, actor) {
 }
 
 function authenticate(username, password) {
-  const login = String(username ?? '').trim().toLowerCase();
+  if (typeof username !== 'string' || typeof password !== 'string') {
+    recordAudit(null, {
+      action: 'auth.login_failed',
+      entityType: 'user',
+      entityId: '',
+      summary: 'Falha de login: credenciais em formato inválido',
+    });
+    return null;
+  }
+  const login = username.trim().toLowerCase().slice(0, 200);
   const user = login ? stmt.userByUsername.get(login) : null;
-  if (!user || !verifyPassword(String(password ?? ''), user.password_hash)) {
+  if (!user || !verifyPassword(password, user.password_hash)) {
     recordAudit(login ? { username: login } : null, {
       action: 'auth.login_failed',
       entityType: 'user',
@@ -705,19 +845,21 @@ function authenticate(username, password) {
 }
 
 function createSession(userId) {
+  const id = toId(userId, 'Usuário');
   stmt.cleanExpiredSessions.run(nowIso());
   const sessionId = generateSessionId();
   const expiresAt = sessionExpiry();
-  stmt.insertSession.run(sessionId, userId, expiresAt, nowIso());
+  stmt.insertSession.run(sessionId, id, expiresAt, nowIso());
   return { sessionId, expiresAt };
 }
 
 function getSession(sessionId, { cleanup = true } = {}) {
-  if (!sessionId) return null;
+  if (typeof sessionId !== 'string' || !sessionId) return null;
   if (cleanup) stmt.cleanExpiredSessions.run(nowIso());
   const session = stmt.sessionById.get(sessionId);
   if (!session) return null;
-  if (new Date(session.expires_at) < new Date()) {
+  const expiresMs = Date.parse(session.expires_at);
+  if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
     stmt.deleteSession.run(sessionId);
     return null;
   }
@@ -725,11 +867,11 @@ function getSession(sessionId, { cleanup = true } = {}) {
 }
 
 function deleteSession(sessionId) {
-  if (sessionId) stmt.deleteSession.run(sessionId);
+  if (typeof sessionId === 'string' && sessionId) stmt.deleteSession.run(sessionId);
 }
 
 function deleteUserSessions(userId) {
-  stmt.deleteUserSessions.run(userId);
+  stmt.deleteUserSessions.run(toId(userId, 'Usuário'));
 }
 
 /* ------------------------------------------------------------------ */
@@ -754,6 +896,8 @@ function listCategories() {
 }
 
 function createCategory(input, actor) {
+  requireObject(input);
+  if (typeof input.name !== 'string') throw new AppError(400, 'Informe o nome da categoria.');
   const name = cleanText(input.name, 60);
   if (!name) throw new AppError(400, 'Informe o nome da categoria.');
   const nameKey = normalize(name);
@@ -773,10 +917,13 @@ function createCategory(input, actor) {
 }
 
 function updateCategory(id, input, actor) {
+  requireObject(input);
   const category = stmt.categoryById.get(toId(id, 'Categoria'));
   if (!category) throw new AppError(404, 'Categoria não encontrada.');
 
-  const name = cleanText(input.name ?? category.name, 60);
+  const rawName = input.name === undefined ? category.name : input.name;
+  if (typeof rawName !== 'string') throw new AppError(400, 'Informe o nome da categoria.');
+  const name = cleanText(rawName, 60);
   if (!name) throw new AppError(400, 'Informe o nome da categoria.');
   const nameKey = normalize(name);
   const clash = stmt.categoryByKey.get(nameKey);
@@ -829,9 +976,15 @@ function getProduct(id) {
 }
 
 function validateProductInput(input, existing = null) {
-  const name = cleanText(input.name ?? existing?.name, 120);
+  requireObject(input);
+  const rawName = input.name === undefined ? existing?.name : input.name;
+  if (typeof rawName !== 'string') throw new AppError(400, 'Informe o nome do produto.');
+  const name = cleanText(rawName, 120);
   if (!name) throw new AppError(400, 'Informe o nome do produto.');
 
+  if (input.barcode !== undefined && input.barcode !== null && typeof input.barcode !== 'string') {
+    throw new AppError(400, 'Código de barras inválido.');
+  }
   const barcode = input.barcode === undefined
     ? (existing ? existing.barcode : null)
     : cleanBarcode(input.barcode);
@@ -851,9 +1004,12 @@ function validateProductInput(input, existing = null) {
     throw new AppError(400, 'A categoria escolhida não existe.');
   }
 
+  if (input.unit !== undefined && typeof input.unit !== 'string') {
+    throw new AppError(400, 'Unidade de medida inválida.');
+  }
   const unit = input.unit === undefined
     ? (existing ? existing.unit : 'un')
-    : String(input.unit).trim();
+    : input.unit.trim();
   if (!UNITS.includes(unit)) {
     throw new AppError(400, 'Unidade de medida inválida.');
   }
@@ -865,6 +1021,9 @@ function validateProductInput(input, existing = null) {
     { min: 0, decimal: isDecimalUnit(unit) }
   );
 
+  if (input.notes !== undefined && input.notes !== null && typeof input.notes !== 'string') {
+    throw new AppError(400, 'Observações inválidas.');
+  }
   const notes = input.notes === undefined
     ? (existing ? existing.notes : '')
     : cleanMultiline(input.notes, 500);
@@ -873,6 +1032,7 @@ function validateProductInput(input, existing = null) {
 }
 
 function createProduct(input, actor) {
+  requireObject(input);
   const data = validateProductInput(input);
   const initialQuantity = toQuantity(
     input.initialQuantity ?? 0,
@@ -890,6 +1050,9 @@ function createProduct(input, actor) {
     }
     if (!userId) {
       throw new AppError(400, 'Informe o usuário para registrar a entrada inicial.');
+    }
+    if (!stmt.auditUserById.get(userId)) {
+      throw new AppError(404, 'Usuário não encontrado.');
     }
   }
 
@@ -923,6 +1086,7 @@ function createProduct(input, actor) {
 }
 
 function updateProduct(id, input, actor) {
+  requireObject(input);
   const existing = getProduct(id);
   const data = validateProductInput(input, existing);
   stmt.updateProduct.run(
@@ -987,9 +1151,9 @@ function movementWhere({ kind = '', q = '', userId = '', status = '' } = {}) {
     where.push("(p.name_key LIKE ? ESCAPE '\\' OR p.barcode_key LIKE ? ESCAPE '\\')");
     params.push(like, like);
   }
-  if (userId) {
+  if (userId !== '' && userId !== null && userId !== undefined) {
     where.push('m.user_id = ?');
-    params.push(Number(userId));
+    params.push(filterId(userId, 'Usuário do filtro'));
   }
   if (status === 'active') {
     where.push('m.voided_at IS NULL');
@@ -1020,8 +1184,8 @@ function getMovementById(id) {
 
 function listMovements({ limit = 50, offset = 0, kind = '', q = '', userId = '', status = '' } = {}) {
   const { clause, params } = movementWhere({ kind, q, userId, status });
-  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const safeLimit = pageLimit(limit, 50, 200);
+  const safeOffset = pageOffset(offset);
 
   const items = db.prepare(`
     ${MOVEMENT_SELECT}
@@ -1041,6 +1205,7 @@ function listMovements({ limit = 50, offset = 0, kind = '', q = '', userId = '',
 }
 
 function createMovement(input, { occurredAt = null } = {}) {
+  requireObject(input);
   const productId = toId(input.productId ?? input.product_id, 'Produto');
   const userId = toId(input.userId ?? input.user_id, 'Usuário');
   const kind = input.kind === 'out' ? 'out' : input.kind === 'in' ? 'in' : null;
@@ -1050,11 +1215,18 @@ function createMovement(input, { occurredAt = null } = {}) {
   if (rawQuantity === undefined || rawQuantity === null || rawQuantity === '') {
     throw new AppError(400, 'Informe a quantidade.');
   }
+  if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') {
+    throw new AppError(400, 'Observação inválida.');
+  }
   const note = cleanMultiline(input.note, 300);
+  const timestamp = occurredAt === null || occurredAt === undefined || occurredAt === ''
+    ? nowIso()
+    : toIsoDate(occurredAt, 'Data da movimentação');
 
   return transaction(() => {
     const product = stmt.productById.get(productId);
     if (!product) throw new AppError(404, 'Produto não encontrado.');
+    if (!stmt.auditUserById.get(userId)) throw new AppError(404, 'Usuário não encontrado.');
 
     const quantity = toQuantity(rawQuantity, 0, 'Quantidade', {
       min: 0,
@@ -1070,7 +1242,6 @@ function createMovement(input, { occurredAt = null } = {}) {
       );
     }
 
-    const timestamp = occurredAt ? new Date(occurredAt).toISOString() : nowIso();
     const info = stmt.insertMovement.run(
       productId, userId, kind, quantity, null, '', note, timestamp
     );
@@ -1108,11 +1279,13 @@ function createMovement(input, { occurredAt = null } = {}) {
 
 /** Ajuste de inventário: registra a quantidade contada e o motivo. */
 function adjustStock(input, actor) {
+  requireObject(input);
   const productId = toId(input.productId ?? input.product_id, 'Produto');
   const userId = toId(
     input.userId ?? input.user_id ?? actor?.user_id ?? actor?.id,
     'Usuário'
   );
+  if (typeof input.reason !== 'string') throw new AppError(400, 'Informe o motivo do ajuste.');
   const reason = cleanText(input.reason, 200);
   if (!reason) throw new AppError(400, 'Informe o motivo do ajuste.');
 
@@ -1120,11 +1293,18 @@ function adjustStock(input, actor) {
   if (rawCounted === undefined || rawCounted === null || rawCounted === '') {
     throw new AppError(400, 'Informe a quantidade contada.');
   }
+  if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') {
+    throw new AppError(400, 'Observação inválida.');
+  }
   const note = cleanMultiline(input.note, 300);
+  const timestamp = input.occurredAt === undefined || input.occurredAt === null || input.occurredAt === ''
+    ? nowIso()
+    : toIsoDate(input.occurredAt, 'Data do ajuste');
 
   return transaction(() => {
     const product = stmt.productById.get(productId);
     if (!product) throw new AppError(404, 'Produto não encontrado.');
+    if (!stmt.auditUserById.get(userId)) throw new AppError(404, 'Usuário não encontrado.');
 
     const counted = toQuantity(rawCounted, 0, 'Quantidade contada', {
       min: 0,
@@ -1132,7 +1312,6 @@ function adjustStock(input, actor) {
     });
     const previousStock = roundQty(stmt.productStock.get(productId).stock);
     const delta = roundQty(counted - previousStock);
-    const timestamp = input.occurredAt ? new Date(input.occurredAt).toISOString() : nowIso();
     let movement = null;
 
     if (delta !== 0) {
@@ -1196,7 +1375,7 @@ function cancelMovement(id, reason, actor) {
     if (!movement) throw new AppError(404, 'Movimentação não encontrada.');
     if (movement.voided_at) throw new AppError(409, 'Esta movimentação já foi cancelada.');
 
-    const text = cleanText(reason, 200) || 'Cancelada pelo administrador';
+    const text = (typeof reason === 'string' ? cleanText(reason, 200) : '') || 'Cancelada pelo administrador';
     const product = stmt.productById.get(movement.product_id);
     if (!product) throw new AppError(404, 'Produto não encontrado.');
 
@@ -1546,7 +1725,11 @@ function backupTimestamp(date = new Date()) {
 
 function retentionCutoff(date = new Date()) {
   const cutoff = new Date(date);
+  const day = cutoff.getDate();
+  cutoff.setDate(1);
   cutoff.setMonth(cutoff.getMonth() - RETENTION_MONTHS);
+  const lastDay = new Date(cutoff.getFullYear(), cutoff.getMonth() + 1, 0).getDate();
+  cutoff.setDate(Math.min(day, lastDay));
   return cutoff;
 }
 
@@ -1689,20 +1872,31 @@ function writeSnapshotFile(filePath, snapshot) {
 }
 
 function backupText(value, label, { max = 2000, allowEmpty = false } = {}) {
-  const text = value === null || value === undefined ? '' : String(value);
-  if (!allowEmpty && !text.trim()) throw new AppError(400, `Backup inválido: ${label} vazio.`);
-  if (text.length > max) throw new AppError(400, `Backup inválido: ${label} grande demais.`);
-  return text;
+  if (value === null || value === undefined) {
+    if (allowEmpty) return '';
+    throw new AppError(400, `Backup inválido: ${label} vazio.`);
+  }
+  if (typeof value !== 'string') throw new AppError(400, `Backup inválido: ${label} inválido.`);
+  if (!allowEmpty && !value.trim()) throw new AppError(400, `Backup inválido: ${label} vazio.`);
+  if (value.length > max) throw new AppError(400, `Backup inválido: ${label} grande demais.`);
+  return value;
 }
 
-function backupInt(value, label, { nullable = false, min = null, fallback = null } = {}) {
-  if ((value === null || value === undefined || value === '') && fallback !== null) return fallback;
+function backupInt(value, label, { nullable = false, min = null, max = null, fallback = null } = {}) {
   if (value === null || value === undefined || value === '') {
+    if (fallback !== null) return fallback;
     if (nullable) return null;
     throw new AppError(400, `Backup inválido: ${label} não informado.`);
   }
-  const number = Number(value);
-  if (!Number.isInteger(number) || (min !== null && number < min)) {
+  let number;
+  if (typeof value === 'number') number = value;
+  else if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) number = Number(value.trim());
+  else number = NaN;
+  if (
+    !Number.isSafeInteger(number)
+    || (min !== null && number < min)
+    || (max !== null && number > max)
+  ) {
     throw new AppError(400, `Backup inválido: ${label} inválido.`);
   }
   return number;
@@ -1710,12 +1904,15 @@ function backupInt(value, label, { nullable = false, min = null, fallback = null
 
 /** Quantidade de backup: aceita até 3 casas decimais (compatível com inteiros antigos). */
 function backupQty(value, label, { nullable = false, min = null, max = null, fallback = null } = {}) {
-  if ((value === null || value === undefined || value === '') && fallback !== null) return fallback;
   if (value === null || value === undefined || value === '') {
+    if (fallback !== null) return fallback;
     if (nullable) return null;
     throw new AppError(400, `Backup inválido: ${label} não informado.`);
   }
-  const number = Number(value);
+  let number;
+  if (typeof value === 'number') number = value;
+  else if (typeof value === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())) number = Number(value.trim());
+  else number = NaN;
   if (!Number.isFinite(number)) throw new AppError(400, `Backup inválido: ${label} inválido.`);
   const rounded = roundQty(number);
   if (Math.abs(rounded - number) > 1e-6) {
@@ -1726,6 +1923,22 @@ function backupQty(value, label, { nullable = false, min = null, max = null, fal
   return rounded;
 }
 
+function backupDate(value, label, { nullable = false, defaultNow = false } = {}) {
+  if (value === null || value === undefined || (typeof value === 'string' && !value.trim())) {
+    if (nullable) return null;
+    if (defaultNow) return nowIso();
+    throw new AppError(400, `Backup inválido: ${label} não informada.`);
+  }
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    throw new AppError(400, `Backup inválido: ${label} inválida.`);
+  }
+  const date = new Date(typeof value === 'string' ? value.trim() : value);
+  if (!Number.isFinite(date.getTime())) {
+    throw new AppError(400, `Backup inválido: ${label} inválida.`);
+  }
+  return date.toISOString();
+}
+
 /** Valida e normaliza um snapshot JSON, gerando uma cópia segura para aplicar. */
 function normalizeSnapshot(raw, sourceFormat = 'json') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -1734,7 +1947,9 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
   if (raw.format !== BACKUP_FORMAT) {
     throw new AppError(400, 'O arquivo não é um backup do sistema Estoque.');
   }
-  const version = Number(raw.version);
+  let version = NaN;
+  if (typeof raw.version === 'number') version = raw.version;
+  else if (typeof raw.version === 'string' && /^[1-9]\d*$/.test(raw.version.trim())) version = Number(raw.version.trim());
   if (!Number.isInteger(version) || version < 1) {
     throw new AppError(400, 'Backup inválido: versão desconhecida.');
   }
@@ -1755,125 +1970,200 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
   }
   arrays.audit = Array.isArray(data.audit) ? data.audit : [];
 
+  const createdAt = backupDate(raw.createdAt, 'data de criação do backup', { defaultNow: true });
+  const seen = {
+    users: new Set(),
+    categories: new Set(),
+    products: new Set(),
+    movements: new Set(),
+    audit: new Set(),
+  };
+  const uniqueId = (section, value, label) => {
+    const id = backupInt(value, label, { min: 1 });
+    if (seen[section].has(id)) throw new AppError(400, `Backup inválido: ${label} duplicado.`);
+    seen[section].add(id);
+    return id;
+  };
+  const isRow = (row) => Boolean(row) && typeof row === 'object' && !Array.isArray(row);
+
+  const usernames = new Set();
   const users = arrays.users.map((row, index) => {
-    if (!row || typeof row !== 'object') throw new AppError(400, `Backup inválido: usuário #${index + 1}.`);
-    const role = row.role === 'admin' || row.role === 'supervisor' || row.role === 'funcionario' ? row.role : null;
-    if (!role) throw new AppError(400, `Backup inválido: papel do usuário #${index + 1}.`);
-    const passwordHash = backupText(row.password_hash, `senha do usuário #${index + 1}`, { max: 500 });
-    if (!passwordHash.startsWith('pbkdf2_sha256$')) {
-      throw new AppError(400, `Backup inválido: senha do usuário #${index + 1}.`);
+    const label = `usuário #${index + 1}`;
+    if (!isRow(row)) throw new AppError(400, `Backup inválido: ${label} inválido.`);
+    const role = ROLES.includes(row.role) ? row.role : null;
+    if (!role) throw new AppError(400, `Backup inválido: papel do ${label} inválido.`);
+    const passwordHash = backupText(row.password_hash, `senha do ${label}`, { max: 512 });
+    if (!parsePasswordHash(passwordHash)) {
+      throw new AppError(400, `Backup inválido: senha do ${label} inválida.`);
     }
+    const username = cleanText(backupText(row.username, `login do ${label}`, { max: 120 }), 120).toLowerCase();
+    if (!username) throw new AppError(400, `Backup inválido: login do ${label} vazio.`);
+    if (usernames.has(username)) throw new AppError(400, `Backup inválido: login de usuário duplicado (${username}).`);
+    usernames.add(username);
+    const name = cleanText(backupText(row.name, `nome do ${label}`, { max: 200 }), 200);
+    if (!name) throw new AppError(400, `Backup inválido: nome do ${label} vazio.`);
     return {
-      id: backupInt(row.id, `usuário #${index + 1}`, { min: 1 }),
-      username: backupText(row.username, `login do usuário #${index + 1}`, { max: 120 }),
-      name: backupText(row.name, `nome do usuário #${index + 1}`, { max: 200 }),
+      id: uniqueId('users', row.id, `id do ${label}`),
+      username,
+      name,
       role,
       password_hash: passwordHash,
-      created_at: backupText(row.created_at, `data do usuário #${index + 1}`, { max: 80 }) || nowIso(),
+      created_at: backupDate(row.created_at, `data do ${label}`, { defaultNow: true }),
     };
   });
   if (!users.length) throw new AppError(400, 'Backup inválido: não há usuários.');
   if (!users.some((user) => user.role === 'admin')) {
     throw new AppError(400, 'Backup inválido: é necessário pelo menos um usuário administrador.');
   }
+  const userIds = new Set(users.map((user) => user.id));
 
+  const categoryKeys = new Set();
   const categories = arrays.categories.map((row, index) => {
-    if (!row || typeof row !== 'object') throw new AppError(400, `Backup inválido: categoria #${index + 1}.`);
-    const name = backupText(row.name, `categoria #${index + 1}`, { max: 200 });
+    const label = `categoria #${index + 1}`;
+    if (!isRow(row)) throw new AppError(400, `Backup inválido: ${label} inválida.`);
+    const name = cleanText(backupText(row.name, `nome da ${label}`, { max: 200 }), 200);
+    if (!name) throw new AppError(400, `Backup inválido: nome da ${label} vazio.`);
+    const nameKey = normalize(name);
+    if (categoryKeys.has(nameKey)) {
+      throw new AppError(400, `Backup inválido: categoria duplicada (${name}).`);
+    }
+    categoryKeys.add(nameKey);
+    const rawColor = row.color === undefined || row.color === null || row.color === '' ? CATEGORY_COLORS[0] : row.color;
+    const color = typeof rawColor === 'string' && CATEGORY_COLORS.includes(rawColor) ? rawColor : CATEGORY_COLORS[0];
     return {
-      id: backupInt(row.id, `categoria #${index + 1}`, { min: 1 }),
+      id: uniqueId('categories', row.id, `id da ${label}`),
       name,
-      name_key: backupText(row.name_key ?? normalize(name), `chave da categoria #${index + 1}`, { max: 200 }),
-      color: backupText(row.color ?? '#2f6b4f', `cor da categoria #${index + 1}`, { max: 32 }),
-      created_at: backupText(row.created_at ?? nowIso(), `data da categoria #${index + 1}`, { max: 80 }),
+      name_key: nameKey,
+      color,
+      created_at: backupDate(row.created_at, `data da ${label}`, { defaultNow: true }),
     };
   });
+  const categoryIds = new Set(categories.map((category) => category.id));
 
+  const barcodeKeys = new Set();
   const products = arrays.products.map((row, index) => {
-    if (!row || typeof row !== 'object') throw new AppError(400, `Backup inválido: produto #${index + 1}.`);
-    const name = backupText(row.name, `produto #${index + 1}`, { max: 200 });
-    const barcode = row.barcode === null || row.barcode === undefined || row.barcode === ''
-      ? null
-      : backupText(row.barcode, `código de barras do produto #${index + 1}`, { max: 100 });
-    const barcodeKey = barcode === null
-      ? null
-      : backupText(row.barcode_key ?? normalize(barcode), `chave do código do produto #${index + 1}`, { max: 120 });
+    const label = `produto #${index + 1}`;
+    if (!isRow(row)) throw new AppError(400, `Backup inválido: ${label} inválido.`);
+    const name = cleanText(backupText(row.name, `nome do ${label}`, { max: 200 }), 200);
+    if (!name) throw new AppError(400, `Backup inválido: nome do ${label} vazio.`);
+    let barcode = null;
+    if (row.barcode !== null && row.barcode !== undefined && row.barcode !== '') {
+      barcode = cleanBarcode(backupText(row.barcode, `código de barras do ${label}`, { max: 100 }));
+      if (!barcode) barcode = null;
+    }
+    const barcodeKey = barcode ? normalize(barcode) : null;
+    if (barcodeKey) {
+      if (barcodeKeys.has(barcodeKey)) {
+        throw new AppError(400, `Backup inválido: código de barras duplicado no ${label}.`);
+      }
+      barcodeKeys.add(barcodeKey);
+    }
+    const categoryId = backupInt(row.category_id, `categoria do ${label}`, { nullable: true, min: 1 });
+    if (categoryId !== null && !categoryIds.has(categoryId)) {
+      throw new AppError(400, `Backup inválido: categoria do ${label} não existe.`);
+    }
+    const rawUnit = row.unit === undefined || row.unit === null || row.unit === '' ? 'un' : row.unit;
+    if (typeof rawUnit !== 'string' || !UNITS.includes(rawUnit.trim())) {
+      throw new AppError(400, `Backup inválido: unidade do ${label} inválida.`);
+    }
+    const unit = rawUnit.trim();
     return {
-      id: backupInt(row.id, `produto #${index + 1}`, { min: 1 }),
+      id: uniqueId('products', row.id, `id do ${label}`),
       name,
-      name_key: backupText(row.name_key ?? normalize(name), `chave do produto #${index + 1}`, { max: 200 }),
+      name_key: normalize(name),
       barcode,
       barcode_key: barcodeKey,
-      category_id: backupInt(row.category_id, `categoria do produto #${index + 1}`, { nullable: true, min: 1 }),
-      unit: backupText(row.unit ?? 'un', `unidade do produto #${index + 1}`, { max: 16 }),
-      min_stock: backupQty(row.min_stock, `estoque mínimo do produto #${index + 1}`, { min: 0, max: 1000000000, fallback: 0 }),
-      stock_base: backupQty(row.stock_base, `base de saldo do produto #${index + 1}`, { min: -1000000000, max: 1000000000, fallback: 0 }),
-      notes: backupText(row.notes, `observações do produto #${index + 1}`, { max: 100000, allowEmpty: true }),
-      created_at: backupText(row.created_at ?? nowIso(), `data do produto #${index + 1}`, { max: 80 }),
-      updated_at: backupText(row.updated_at ?? nowIso(), `atualização do produto #${index + 1}`, { max: 80 }),
+      category_id: categoryId,
+      unit,
+      min_stock: backupQty(row.min_stock, `estoque mínimo do ${label}`, { min: 0, max: 1000000000, fallback: 0 }),
+      stock_base: backupQty(row.stock_base, `base de saldo do ${label}`, { min: -1000000000, max: 1000000000, fallback: 0 }),
+      notes: backupText(row.notes, `observações do ${label}`, { max: 100000, allowEmpty: true }),
+      created_at: backupDate(row.created_at, `data do ${label}`, { defaultNow: true }),
+      updated_at: backupDate(row.updated_at, `atualização do ${label}`, { defaultNow: true }),
     };
   });
+  const productIds = new Set(products.map((product) => product.id));
 
   const movements = arrays.movements.map((row, index) => {
-    if (!row || typeof row !== 'object') throw new AppError(400, `Backup inválido: movimentação #${index + 1}.`);
+    const label = `movimentação #${index + 1}`;
+    if (!isRow(row)) throw new AppError(400, `Backup inválido: ${label} inválida.`);
     const kind = row.kind === 'in' || row.kind === 'out' || row.kind === 'adjust' ? row.kind : null;
-    if (!kind) throw new AppError(400, `Backup inválido: tipo da movimentação #${index + 1}.`);
-    const quantity = backupQty(row.quantity, `quantidade da movimentação #${index + 1}`, {
+    if (!kind) throw new AppError(400, `Backup inválido: tipo da ${label} inválido.`);
+    const quantity = backupQty(row.quantity, `quantidade da ${label}`, {
       min: -1000000000,
       max: 1000000000,
     });
     if (kind === 'adjust' ? quantity === 0 : quantity <= 0) {
-      throw new AppError(400, `Backup inválido: quantidade da movimentação #${index + 1}.`);
+      throw new AppError(400, `Backup inválido: quantidade da ${label} inválida.`);
     }
-    const voidedAtRaw = row.voided_at;
-    const voidedAt = voidedAtRaw === null || voidedAtRaw === undefined || voidedAtRaw === ''
-      ? null
-      : backupText(voidedAtRaw, `cancelamento da movimentação #${index + 1}`, { max: 80 });
+    const productId = backupInt(row.product_id, `produto da ${label}`, { min: 1 });
+    if (!productIds.has(productId)) {
+      throw new AppError(400, `Backup inválido: produto da ${label} não existe.`);
+    }
+    const userId = backupInt(row.user_id, `usuário da ${label}`, { nullable: true, min: 1 });
+    if (userId !== null && !userIds.has(userId)) {
+      throw new AppError(400, `Backup inválido: usuário da ${label} não existe.`);
+    }
+    const voidedBy = backupInt(row.voided_by, `cancelado por da ${label}`, { nullable: true, min: 1 });
+    if (voidedBy !== null && !userIds.has(voidedBy)) {
+      throw new AppError(400, `Backup inválido: cancelado por da ${label} não existe.`);
+    }
     return {
-      id: backupInt(row.id, `movimentação #${index + 1}`, { min: 1 }),
-      product_id: backupInt(row.product_id, `produto da movimentação #${index + 1}`, { min: 1 }),
-      user_id: backupInt(row.user_id, `usuário da movimentação #${index + 1}`, { nullable: true, min: 1 }),
+      id: uniqueId('movements', row.id, `id da ${label}`),
+      product_id: productId,
+      user_id: userId,
       kind,
       quantity,
-      counted_quantity: backupQty(
-        row.counted_quantity,
-        `quantidade contada da movimentação #${index + 1}`,
-        { nullable: true, min: 0, max: 1000000000 }
-      ),
-      reason: backupText(row.reason, `motivo da movimentação #${index + 1}`, { max: 100000, allowEmpty: true }),
-      note: backupText(row.note, `observação da movimentação #${index + 1}`, { max: 100000, allowEmpty: true }),
-      occurred_at: backupText(row.occurred_at, `data da movimentação #${index + 1}`, { max: 80 }),
-      voided_at: voidedAt,
-      voided_by: backupInt(row.voided_by, `cancelado por da movimentação #${index + 1}`, { nullable: true, min: 1 }),
+      counted_quantity: backupQty(row.counted_quantity, `quantidade contada da ${label}`, {
+        nullable: true, min: 0, max: 1000000000,
+      }),
+      reason: backupText(row.reason, `motivo da ${label}`, { max: 100000, allowEmpty: true }),
+      note: backupText(row.note, `observação da ${label}`, { max: 100000, allowEmpty: true }),
+      occurred_at: backupDate(row.occurred_at, `data da ${label}`),
+      voided_at: backupDate(row.voided_at, `cancelamento da ${label}`, { nullable: true }),
+      voided_by: voidedBy,
       void_reason: backupText(row.void_reason, `motivo do cancelamento #${index + 1}`, { max: 100000, allowEmpty: true }),
     };
   });
 
-  const meta = arrays.meta.map((row, index) => {
-    if (!row || typeof row !== 'object') throw new AppError(400, `Backup inválido: configuração #${index + 1}.`);
-    return {
-      key: backupText(row.key, `chave de configuração #${index + 1}`, { max: 200 }),
-      value: row.value === null || row.value === undefined ? '' : String(row.value),
-    };
+  const meta = [];
+  const metaKeys = new Set();
+  arrays.meta.forEach((row, index) => {
+    const label = `configuração #${index + 1}`;
+    if (!isRow(row)) throw new AppError(400, `Backup inválido: ${label} inválida.`);
+    const key = backupText(row.key, `chave da ${label}`, { max: 200 });
+    if (key === LICENCA_META_KEY) return;
+    if (metaKeys.has(key)) throw new AppError(400, `Backup inválido: ${label} duplicada (${key}).`);
+    metaKeys.add(key);
+    let value;
+    if (row.value === null || row.value === undefined) value = '';
+    else if (typeof row.value === 'string') value = row.value;
+    else if (typeof row.value === 'number' && Number.isFinite(row.value)) value = String(row.value);
+    else throw new AppError(400, `Backup inválido: valor da ${label} inválido.`);
+    if (value.length > 4000) throw new AppError(400, `Backup inválido: valor da ${label} grande demais.`);
+    meta.push({ key, value });
   });
 
   const audit = arrays.audit.map((row, index) => {
-    if (!row || typeof row !== 'object') throw new AppError(400, `Backup inválido: auditoria #${index + 1}.`);
+    const label = `auditoria #${index + 1}`;
+    if (!isRow(row)) throw new AppError(400, `Backup inválido: ${label} inválida.`);
+    let entityId = '';
+    if (row.entity_id !== null && row.entity_id !== undefined) {
+      if (typeof row.entity_id === 'string') entityId = row.entity_id;
+      else if (typeof row.entity_id === 'number' && Number.isFinite(row.entity_id)) entityId = String(row.entity_id);
+      else throw new AppError(400, `Backup inválido: id da entidade da ${label} inválido.`);
+    }
     return {
-      id: backupInt(row.id, `auditoria #${index + 1}`, { min: 1 }),
-      at: backupText(row.at ?? nowIso(), `data da auditoria #${index + 1}`, { max: 80 }),
-      user_id: backupInt(row.user_id, `usuário da auditoria #${index + 1}`, { nullable: true, min: 1 }),
-      username: backupText(row.username, `login da auditoria #${index + 1}`, { max: 120, allowEmpty: true }),
-      user_name: backupText(row.user_name, `nome da auditoria #${index + 1}`, { max: 200, allowEmpty: true }),
-      action: backupText(row.action, `ação da auditoria #${index + 1}`, { max: 80 }),
-      entity_type: backupText(row.entity_type, `entidade da auditoria #${index + 1}`, { max: 60, allowEmpty: true }),
-      entity_id: backupText(
-        row.entity_id === null || row.entity_id === undefined ? '' : String(row.entity_id),
-        `id da entidade da auditoria #${index + 1}`,
-        { max: 120, allowEmpty: true }
-      ),
-      summary: backupText(row.summary, `resumo da auditoria #${index + 1}`, { max: 500, allowEmpty: true }),
-      details: backupText(row.details, `detalhes da auditoria #${index + 1}`, { max: 100000, allowEmpty: true }),
+      id: uniqueId('audit', row.id, `id da ${label}`),
+      at: backupDate(row.at, `data da ${label}`, { defaultNow: true }),
+      user_id: backupInt(row.user_id, `usuário da ${label}`, { nullable: true, min: 1 }),
+      username: backupText(row.username, `login da ${label}`, { max: 120, allowEmpty: true }),
+      user_name: backupText(row.user_name, `nome da ${label}`, { max: 200, allowEmpty: true }),
+      action: backupText(row.action, `ação da ${label}`, { max: 80 }),
+      entity_type: backupText(row.entity_type, `entidade da ${label}`, { max: 60, allowEmpty: true }),
+      entity_id: entityId.slice(0, 120),
+      summary: backupText(row.summary, `resumo da ${label}`, { max: 500, allowEmpty: true }),
+      details: backupText(row.details, `detalhes da ${label}`, { max: 100000, allowEmpty: true }),
     };
   });
 
@@ -1881,7 +2171,7 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     app: 'Estoque',
-    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : nowIso(),
+    createdAt,
     counts: {
       users: users.length,
       categories: categories.length,
@@ -2234,14 +2524,25 @@ function restoreUploadedBackup(buffer, fileName = '', options = {}) {
  */
 function createBackupFile(kind = 'manual', date = new Date()) {
   if (!['manual', 'auto', 'weekly'].includes(kind)) kind = 'manual';
-  const name = `${kind}-${backupTimestamp(date)}.json`;
-  const target = path.join(BACKUPS_DIR, name);
-  const snapshot = buildSnapshot(date);
+  let stampDate = date instanceof Date && Number.isFinite(date.getTime()) ? new Date(date.getTime()) : new Date();
+  let name = `${kind}-${backupTimestamp(stampDate)}.json`;
+  let target = path.join(BACKUPS_DIR, name);
+  // Dois backups do mesmo tipo no mesmo segundo não podem se sobrescrever:
+  // avança o carimbo em segundos até encontrar um nome livre.
+  let guard = 0;
+  while (fs.existsSync(target)) {
+    guard += 1;
+    if (guard > 86400) throw new AppError(500, 'Não foi possível gerar um nome único para o backup.');
+    stampDate = new Date(stampDate.getTime() + 1000);
+    name = `${kind}-${backupTimestamp(stampDate)}.json`;
+    target = path.join(BACKUPS_DIR, name);
+  }
+  const snapshot = buildSnapshot(stampDate);
   writeSnapshotFile(target, snapshot);
   const stat = fs.statSync(target);
   const externalCopy = copyBackupToExternalDir(target, name);
   const pruned = pruneOldAutomaticBackups();
-  return { name, size: stat.size, createdAt: date.toISOString(), kind, format: 'json', externalCopy, pruned };
+  return { name, size: stat.size, createdAt: stampDate.toISOString(), kind, format: 'json', externalCopy, pruned };
 }
 
 function localDateKeyToUtcMs(key) {
@@ -2266,7 +2567,11 @@ function runWeeklyBackupIfNeeded(date = new Date()) {
   const lastMs = localDateKeyToUtcMs(lastDate);
   if (lastMs !== null && todayMs !== null) {
     const elapsedDays = Math.floor((todayMs - lastMs) / (24 * 60 * 60 * 1000));
-    if (elapsedDays >= 0 && elapsedDays < 7) {
+    if (elapsedDays < 0) {
+      // Relógio voltou para trás: não cria backups repetidos a cada hora.
+      return { created: false, disabled: false, reason: 'clock-rollback' };
+    }
+    if (elapsedDays < 7) {
       return { created: false, disabled: false, reason: 'already-done' };
     }
   }
@@ -2299,20 +2604,30 @@ function getBackupStatus() {
 }
 
 function listBackups() {
-  if (!fs.existsSync(BACKUPS_DIR)) return [];
-  return fs.readdirSync(BACKUPS_DIR)
-    .filter((name) => BACKUP_FILE_RE.test(name))
-    .map((name) => {
+  let names;
+  try {
+    names = fs.readdirSync(BACKUPS_DIR);
+  } catch {
+    return [];
+  }
+  const items = [];
+  for (const name of names) {
+    if (!BACKUP_FILE_RE.test(name)) continue;
+    try {
       const stat = fs.statSync(path.join(BACKUPS_DIR, name));
+      if (!stat.isFile()) continue;
       const kind = name.startsWith('auto-')
         ? 'auto'
         : name.startsWith('weekly-')
           ? 'weekly'
           : 'manual';
       const format = name.endsWith('.json') ? 'json' : 'sqlite';
-      return { name, size: stat.size, createdAt: stat.mtime.toISOString(), kind, format };
-    })
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      items.push({ name, size: stat.size, createdAt: stat.mtime.toISOString(), kind, format });
+    } catch {
+      /* arquivo removido durante a listagem: ignora */
+    }
+  }
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
 }
 
 function resolveBackupPath(name) {
@@ -2321,13 +2636,24 @@ function resolveBackupPath(name) {
     throw new AppError(400, 'Nome de backup inválido.');
   }
   const full = path.join(BACKUPS_DIR, base);
-  if (!fs.existsSync(full)) throw new AppError(404, 'Backup não encontrado.');
+  let stat;
+  try {
+    stat = fs.statSync(full);
+  } catch {
+    throw new AppError(404, 'Backup não encontrado.');
+  }
+  if (!stat.isFile()) throw new AppError(404, 'Backup não encontrado.');
   return { name: base, full };
 }
 
 function deleteBackupFile(name) {
   const { name: base, full } = resolveBackupPath(name);
-  fs.unlinkSync(full);
+  try {
+    fs.unlinkSync(full);
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new AppError(404, 'Backup não encontrado.');
+    throw error;
+  }
   return { name: base };
 }
 

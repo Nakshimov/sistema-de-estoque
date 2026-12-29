@@ -3,7 +3,7 @@
 /* Backup em JSON legível, restauração pela tela, cópia externa e retenção (4 meses). */
 
 import {
-  state, esc, num, icon, api, toast, fmt, confirmAction, setLoading, isAdminOrSupervisor as isAdmin,
+  state, esc, num, icon, api, toast, fmt, confirmAction, setLoading, isAdmin, isAdminOrSupervisor,
 } from '../core.js';
 
 function formatSize(bytes) {
@@ -14,7 +14,9 @@ function formatSize(bytes) {
 
 function formatWhen(iso) {
   if (!iso) return '—';
-  return fmt.dateTime.format(new Date(iso));
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return fmt.dateTime.format(date);
 }
 
 function fileToBase64(file) {
@@ -31,9 +33,9 @@ function fileToBase64(file) {
 }
 
 export function backupView() {
-  const isAdmin = state.user?.role === 'admin';
+  const canRestore = isAdmin();
 
-  if (!isAdmin) {
+  if (!isAdminOrSupervisor()) {
     return `
       <header class="page-head">
         <div>
@@ -45,7 +47,7 @@ export function backupView() {
         <div class="empty">
           <div class="empty-icon">${icon('alert')}</div>
           <h3>Acesso restrito</h3>
-          <p>Apenas o administrador pode criar, restaurar e gerenciar backups.</p>
+          <p>Apenas o administrador ou supervisor pode gerenciar backups.</p>
         </div>
       </section>`;
   }
@@ -57,11 +59,11 @@ export function backupView() {
         <p class="lede">Cópia completa do sistema em arquivo JSON legível: usuários, categorias, produtos com estoque e o histórico de movimentações.</p>
       </div>
       <div class="head-actions">
-        <button type="button" class="btn btn-secondary" data-action="restore-upload">${icon('upload')}Restaurar de arquivo</button>
+        ${canRestore ? `<button type="button" class="btn btn-secondary" data-action="restore-upload">${icon('upload')}Restaurar de arquivo</button>` : ''}
         <button type="button" class="btn btn-primary" data-action="create-backup">${icon('plus')}Fazer backup agora</button>
       </div>
     </header>
-    <input type="file" id="restore-file" accept=".json,.db,.sqlite,.sqlite3,application/json,application/octet-stream" hidden>
+    ${canRestore ? '<input type="file" id="restore-file" accept=".json,.db,.sqlite,.sqlite3,application/json,application/octet-stream" hidden>' : ''}
 
     <section class="panel" id="backup-status-panel">
       <header class="panel-head">
@@ -120,7 +122,8 @@ export function backupView() {
         Os backups novos são arquivos <strong>JSON legíveis</strong> — podem ser abertos em qualquer editor de texto,
         copiados para pendrive ou outra pasta e restaurados por esta tela. O arquivo inclui os hashes das senhas
         dos usuários; guarde-o em local seguro. Backups antigos em <code>.db</code>
-        também podem ser restaurados. Ao restaurar, o sistema guarda antes uma cópia do estado atual em
+        também podem ser restaurados. Somente o administrador pode restaurar backups.
+        Ao restaurar, o sistema guarda antes uma cópia do estado atual em
         <code>data\\estoque-antes-restauracao-&lt;data-hora&gt;.json</code>, aplica o backup e encerra todas as sessões
         (é necessário fazer login novamente). Também é possível restaurar com o servidor parado usando
         <code>node scripts\\restaurar-backup.mjs &lt;arquivo&gt;</code>.
@@ -129,7 +132,7 @@ export function backupView() {
 }
 
 export function bindBackup() {
-  if (state.user?.role !== 'admin') return;
+  if (!isAdminOrSupervisor()) return;
 
   const statusBody = document.getElementById('backup-status-body');
   const statusPill = document.getElementById('backup-status-pill');
@@ -241,7 +244,7 @@ export function bindBackup() {
         <td class="muted">${formatWhen(item.createdAt)}</td>
         <td class="actions">
           <a class="icon-btn" href="/api/backups/${encodeURIComponent(item.name)}/download" download title="Baixar backup" aria-label="Baixar ${esc(item.name)}">${icon('arrowOut')}</a>
-          <button type="button" class="icon-btn" data-action="restore-backup" data-name="${esc(item.name)}" title="Restaurar este backup" aria-label="Restaurar ${esc(item.name)}">${icon('refresh')}</button>
+          ${isAdmin() ? `<button type="button" class="icon-btn" data-action="restore-backup" data-name="${esc(item.name)}" title="Restaurar este backup" aria-label="Restaurar ${esc(item.name)}">${icon('refresh')}</button>` : ''}
           <button type="button" class="icon-btn danger" data-action="delete-backup" data-name="${esc(item.name)}" title="Excluir backup" aria-label="Excluir ${esc(item.name)}">${icon('trash')}</button>
         </td>
       </tr>`;
@@ -263,6 +266,10 @@ export function bindBackup() {
   }
 
   async function restoreFromServer(name) {
+    if (!isAdmin()) {
+      toast('error', 'Acesso restrito', 'Apenas o administrador pode restaurar backups.');
+      return;
+    }
     const ok = await confirmAction({
       title: 'Restaurar backup',
       message: `Substituir TODOS os dados atuais pelos dados de ${name}? O sistema guarda antes uma cópia do estado atual, aplica o backup e encerra todas as sessões; você precisará entrar com a senha que existia no backup.`,
@@ -310,6 +317,10 @@ export function bindBackup() {
     const file = restoreInput.files?.[0];
     restoreInput.value = '';
     if (!file) return;
+    if (!isAdmin()) {
+      toast('error', 'Acesso restrito', 'Apenas o administrador pode restaurar backups.');
+      return;
+    }
     if (file.size > 64 * 1024 * 1024) {
       toast('error', 'Arquivo grande demais', 'Use um arquivo de backup de até 64 MB.');
       return;

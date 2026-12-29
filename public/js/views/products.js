@@ -1,6 +1,6 @@
 'use strict';
 
-import { state, esc, num, icon, normalize, relativeTime, fmt, categoryChip, isAdminOrSupervisor } from '../core.js';
+import { state, esc, num, icon, normalize, relativeTime, fmt, categoryChip, isAdminOrSupervisor, parseIsoDate } from '../core.js';
 
 export function productsView() {
   const list = filteredProducts();
@@ -94,8 +94,9 @@ function productsRows(list) {
 
 function productRow(product) {
   const low = product.min_stock > 0 && product.stock <= product.min_stock;
-  const lastMovement = product.last_movement_at
-    ? `<span title="${fmt.dateTime.format(new Date(product.last_movement_at))}">${relativeTime(product.last_movement_at)}</span>`
+  const lastDate = parseIsoDate(product.last_movement_at);
+  const lastMovement = lastDate
+    ? `<span title="${fmt.dateTime.format(lastDate)}">${relativeTime(product.last_movement_at)}</span>`
     : '—';
 
   return `

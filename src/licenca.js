@@ -207,6 +207,7 @@ async function verificar() {
 
     const agora = new Date().toISOString();
     const estavaBloqueado = estado.bloqueado;
+    const mensagemAnterior = estado.mensagem;
     const eraPermanente = estado.permanente;
 
     estado.bloqueado = dados.ativo === false;
@@ -224,12 +225,19 @@ async function verificar() {
       } else {
         log.info('[licenca] instalação liberada remotamente.');
       }
-      notificar();
     }
 
     if (estado.permanente && !eraPermanente) {
       log.info('[licenca] licença vitalícia confirmada; checagens remotas encerradas.');
       pararTimer();
+    }
+
+    if (
+      estado.bloqueado !== estavaBloqueado
+      || estado.mensagem !== mensagemAnterior
+      || estado.permanente !== eraPermanente
+    ) {
+      notificar();
     }
   } catch (error) {
     log.warn(`[licenca] não foi possível verificar a licença (${error.message}); mantendo o último estado.`);
@@ -249,7 +257,16 @@ function iniciar() {
     return;
   }
   if (!base) {
+    // Com a checagem remota desativada, um bloqueio salvo de uma verificação
+    // anterior não pode deixar o sistema travado para sempre.
+    const estavaBloqueado = estado.bloqueado;
+    estado.bloqueado = false;
+    estado.mensagem = '';
     log.info(`[licenca] ID da instalação: ${estado.id} · checagem remota desativada`);
+    if (estavaBloqueado) {
+      log.warn('[licenca] bloqueio salvo ignorado porque a checagem remota está desativada.');
+      notificar();
+    }
     return;
   }
 

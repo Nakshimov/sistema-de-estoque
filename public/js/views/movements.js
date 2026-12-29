@@ -4,6 +4,7 @@ import {
   state, esc, num, icon, normalize, fmt, dayLabel, localDateKey, api, toast,
   syncNow, findProduct, findExactProduct, createDraft, highlightPrefix, categoryChip,
   setLoading, isAdminOrSupervisor as isAdmin, isDecimalUnit, parseQuantityInput,
+  parseIsoDate,
 } from '../core.js';
 import { openProductDrawer } from '../product-drawer.js';
 
@@ -704,7 +705,12 @@ function historyRows(items) {
   let html = '';
 
   for (const movement of items) {
-    const date = new Date(movement.occurred_at);
+    const date = parseIsoDate(movement.occurred_at);
+    if (!date) {
+      // Data inválida/ausente: renderiza a linha sem agrupamento por dia.
+      html += movementRow(movement);
+      continue;
+    }
     const key = localDateKey(date);
     if (key !== lastDay) {
       lastDay = key;
@@ -717,7 +723,8 @@ function historyRows(items) {
 }
 
 function movementRow(movement) {
-  const date = new Date(movement.occurred_at);
+  const date = parseIsoDate(movement.occurred_at);
+  const timeLabel = date ? fmt.time.format(date) : '—';
   const kind = movement.kind === 'out' || movement.kind === 'adjust' ? movement.kind : 'in';
   const isIn = kind === 'in';
   const isOut = kind === 'out';
@@ -756,7 +763,8 @@ function movementRow(movement) {
   if (movement.reason) mobileNoteParts.push(`<span class="note-reason">Motivo: ${esc(movement.reason)}</span>`);
   if (movement.note) mobileNoteParts.push(esc(movement.note));
   if (voided) {
-    const when = fmt.dateTime.format(new Date(movement.voided_at));
+    const voidDate = parseIsoDate(movement.voided_at);
+    const when = voidDate ? fmt.dateTime.format(voidDate) : '—';
     mobileNoteParts.push(`<span class="void-inline">Cancelada em ${when}${movement.voided_by_name ? ` por ${esc(movement.voided_by_name)}` : ''}${movement.void_reason ? ` · ${esc(movement.void_reason)}` : ''}</span>`);
   }
 
@@ -766,7 +774,8 @@ function movementRow(movement) {
 
   let voidRow = '';
   if (voided) {
-    const when = fmt.dateTime.format(new Date(movement.voided_at));
+    const voidDate = parseIsoDate(movement.voided_at);
+    const when = voidDate ? fmt.dateTime.format(voidDate) : '—';
     voidRow = `
       <tr class="void-row">
         <td colspan="7"><span class="void-badge">Cancelada</span> em ${when}${movement.voided_by_name ? ` por ${esc(movement.voided_by_name)}` : ''}${movement.void_reason ? ` · Motivo: ${esc(movement.void_reason)}` : ''}</td>
@@ -775,7 +784,7 @@ function movementRow(movement) {
 
   return `
     <tr class="${voided ? 'is-voided' : ''}">
-      <td class="col-time time-cell" title="${fmt.dateTime.format(date)}">${fmt.time.format(date)}</td>
+      <td class="col-time time-cell" title="${date ? fmt.dateTime.format(date) : '—'}">${timeLabel}</td>
       <td>
         <div class="cell-product">
           <strong>${esc(movement.product_name)}</strong>

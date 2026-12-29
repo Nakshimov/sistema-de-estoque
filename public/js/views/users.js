@@ -4,7 +4,7 @@
 
 import {
   state, esc, num, icon, api, toast, openDialog, closeDialog,
-  enableBackdropClose, setLoading, confirmAction, fmt, isAdmin,
+  enableBackdropClose, setLoading, confirmAction, fmt, isAdmin, parseIsoDate,
 } from '../core.js';
 
 export function usersView() {
@@ -66,9 +66,8 @@ function roleBadge(role) {
 
 function userRow(user, currentUserId) {
   const isSelf = user.id === currentUserId;
-  const created = user.created_at
-    ? fmt.dateTime.format(new Date(user.created_at))
-    : '—';
+  const createdDate = parseIsoDate(user.created_at);
+  const created = createdDate ? fmt.dateTime.format(createdDate) : '—';
   return `
     <tr>
       <td>
@@ -229,8 +228,14 @@ export function bindUsers() {
         nameInput.focus();
         return;
       }
-      if (!isEdit && password.length < 4) {
+      if (password && password.length < 4) {
         errorBox.textContent = 'A senha deve ter pelo menos 4 caracteres.';
+        errorBox.hidden = false;
+        passwordInput.focus();
+        return;
+      }
+      if (!isEdit && !password) {
+        errorBox.textContent = 'Informe uma senha inicial.';
         errorBox.hidden = false;
         passwordInput.focus();
         return;

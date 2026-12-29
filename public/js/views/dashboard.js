@@ -1,6 +1,6 @@
 'use strict';
 
-import { state, fmt, num, esc, icon, relativeTime, categoryChip, isAdminOrSupervisor as isAdmin } from '../core.js';
+import { state, fmt, num, esc, icon, relativeTime, categoryChip, isAdminOrSupervisor as isAdmin, parseIsoDate } from '../core.js';
 import { renderChart } from '../chart.js';
 
 export function dashboardView() {
@@ -137,6 +137,8 @@ function recentPanel() {
     const person = movement.person ?? movement.user_name ?? '';
     const note = movement.reason || movement.note || '';
     const iconName = meta.kind === 'in' ? 'arrowIn' : meta.kind === 'out' ? 'arrowOut' : 'adjust';
+    const date = parseIsoDate(movement.occurred_at);
+    const dateTitle = date ? fmt.dateTime.format(date) : '—';
     return `
       <div class="movement-row">
         <span class="move-icon ${meta.kind}">${icon(iconName, 15)}</span>
@@ -145,7 +147,7 @@ function recentPanel() {
           <span>${esc(person)} · ${meta.label}${note ? ` · ${esc(note)}` : ''}${movement.voided_at ? ' · cancelada' : ''}</span>
         </div>
         <span class="move-qty ${meta.kind}">${meta.text}</span>
-        <time class="move-time" data-time="${movement.occurred_at}" datetime="${movement.occurred_at}" title="${fmt.dateTime.format(new Date(movement.occurred_at))}">${relativeTime(movement.occurred_at)}</time>
+        <time class="move-time" data-time="${movement.occurred_at}" datetime="${movement.occurred_at}" title="${dateTitle}">${relativeTime(movement.occurred_at)}</time>
       </div>`;
   }).join('');
 

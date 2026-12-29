@@ -4,6 +4,23 @@
 
 const OPERATOR_KEY = 'estoque.operador.v1';
 
+function readStoredOperator() {
+  try {
+    return localStorage.getItem(OPERATOR_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function storeOperator(value) {
+  try {
+    if (value) localStorage.setItem(OPERATOR_KEY, value);
+    else localStorage.removeItem(OPERATOR_KEY);
+  } catch {
+    /* armazenamento local indisponível (modo privado/restrito) */
+  }
+}
+
 export const state = {
   user: null,
   products: [],
@@ -23,7 +40,7 @@ export const state = {
   productFilter: { q: '', category: 'all' },
 
   draft: null,
-  operator: localStorage.getItem(OPERATOR_KEY) || '',
+  operator: readStoredOperator(),
 
   connected: false,
   lastSync: null,
@@ -104,7 +121,7 @@ export function parseQuantityInput(value, { decimal = true } = {}) {
   const rounded = Math.round(number * 1000) / 1000;
   if (Math.abs(rounded - number) > 1e-9) return NaN;
   if (!decimal && !Number.isInteger(number)) return NaN;
-  return rounded;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 /** Formata uma quantidade para dentro de um input de texto (vírgula). */
@@ -126,6 +143,12 @@ export function sameDay(a, b) {
   return a.getFullYear() === b.getFullYear()
     && a.getMonth() === b.getMonth()
     && a.getDate() === b.getDate();
+}
+
+export function parseIsoDate(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
 }
 
 export function relativeTime(iso) {
@@ -415,8 +438,7 @@ export function applyRouteParams(route, params) {
 export function setOperator(name) {
   const previous = state.operator;
   state.operator = String(name || '').trim().slice(0, 80);
-  if (state.operator) localStorage.setItem(OPERATOR_KEY, state.operator);
-  else localStorage.removeItem(OPERATOR_KEY);
+  storeOperator(state.operator);
 
   if (state.draft && (!state.draft.person || state.draft.person === previous)) {
     state.draft.person = state.operator;

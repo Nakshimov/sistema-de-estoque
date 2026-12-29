@@ -47,12 +47,14 @@ export function renderChart(container, daily) {
     const inHeight = (day.in / max) * plotHeight;
     const outHeight = (day.out / max) * plotHeight;
     const date = new Date(`${day.date}T12:00:00`);
+    const dataValida = Number.isFinite(date.getTime());
     const isToday = day.date === todayKey;
-    const showLabel = isToday || index % showEvery === 0;
+    const showLabel = (isToday || index % showEvery === 0) && dataValida;
     const label = showLabel ? String(date.getDate()).padStart(2, '0') : '';
 
+    const dayTitle = `${dataValida ? fmt.dateShort.format(date) : '—'} · ${num(day.in)} entradas · ${num(day.out)} saídas`;
     parts.push(`<g class="chart-day${isToday ? ' is-today' : ''}">`);
-    parts.push(`<title>${fmt.dateShort.format(date)} · ${num(day.in)} entradas · ${num(day.out)} saídas</title>`);
+    parts.push(`<title>${dayTitle}</title>`);
     parts.push(
       `<rect class="chart-hit" x="${left + band * index}" y="${top}" width="${band}" height="${plotHeight}" />`
     );

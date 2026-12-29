@@ -4,7 +4,7 @@ import {
   state, parseRoute, applyRouteParams, setSyncHandler, updateChrome, syncNow,
   findProduct, createDraft, navigate, api, toast, confirmAction, clearData,
   num, fmt, relativeTime, closeOpenDialogs, esc, setLoading,
-  openDialog, closeDialog, enableBackdropClose,
+  openDialog, closeDialog, enableBackdropClose, parseIsoDate,
   login, logout, getMe, isAuthenticated, isAdmin, isAdminOrSupervisor, openChangePasswordDialog,
 } from './core.js';
 import { dashboardView, bindDashboard } from './views/dashboard.js';
@@ -274,12 +274,14 @@ async function cancelMovementFlow(id) {
     : `${kindLabel} de ${num(movement.quantity)} ${movement.unit}`;
   const person = movement.person ?? movement.user_name ?? '';
 
+  const occurredDate = parseIsoDate(movement.occurred_at);
+  const occurredLabel = occurredDate ? fmt.dateTime.format(occurredDate) : '—';
   const dialog = document.createElement('dialog');
   dialog.className = 'modal-dialog';
   dialog.innerHTML = `
     <div class="modal">
       <h2>Cancelar movimentação?</h2>
-      <p>${esc(quantityLabel)} de “${esc(movement.product_name)}”, por ${esc(person)}, em ${fmt.dateTime.format(new Date(movement.occurred_at))}. O estoque será recalculado e o registro continuará no histórico como cancelado.</p>
+      <p>${esc(quantityLabel)} de “${esc(movement.product_name)}”, por ${esc(person)}, em ${occurredLabel}. O estoque será recalculado e o registro continuará no histórico como cancelado.</p>
       <form id="cancel-movement-form" novalidate autocomplete="off">
         <div class="field">
           <label for="cancel-reason">Motivo do cancelamento <span class="req">*</span></label>

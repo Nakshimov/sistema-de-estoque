@@ -8,7 +8,12 @@ const store = require('./src/db');
 const log = require('./src/logger');
 const licenca = require('./src/licenca');
 
-const PORT = Number(process.env.PORT || 3000);
+const rawPort = String(process.env.PORT ?? '').trim();
+const parsedPort = rawPort === '' ? 3000 : Number(rawPort);
+const PORT = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 3000;
+if (rawPort !== '' && PORT !== parsedPort) {
+  log.warn(`[estoque] PORT inválida (${rawPort}); usando a porta ${PORT}.`);
+}
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 1024 * 1024;
@@ -173,31 +178,44 @@ function sendCsv(res, fileName, content) {
 
 function readBody(req, maxBytes = MAX_BODY) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let tooLarge = false;
     let size = 0;
     const chunks = [];
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
     req.on('data', (chunk) => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new store.AppError(413, 'Os dados enviados são grandes demais.'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
+        // Não destrói a conexão: o restante do corpo é descartado e a
+        // resposta 413 em JSON ainda consegue chegar ao cliente.
+        settle(reject, new store.AppError(413, 'Os dados enviados são grandes demais.'));
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) return;
       const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) return resolve({});
+      if (!raw) return settle(resolve, {});
       try {
         const parsed = JSON.parse(raw);
         if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return reject(new store.AppError(400, 'Formato de dados inválido.'));
+          return settle(reject, new store.AppError(400, 'Formato de dados inválido.'));
         }
-        resolve(parsed);
+        settle(resolve, parsed);
       } catch {
-        reject(new store.AppError(400, 'Não foi possível ler os dados enviados.'));
+        settle(reject, new store.AppError(400, 'Não foi possível ler os dados enviados.'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (error) => settle(reject, error));
+    req.on('aborted', () => settle(reject, new store.AppError(400, 'Conexão interrompida.')));
   });
 }
 
@@ -266,7 +284,11 @@ async function handleApi(req, res, url) {
       }
       const body = await readBody(req);
       // Impede não-admin de alterar o cargo (mesmo de si mesmo).
-      if (user.role !== 'admin' && body.role !== undefined && body.role !== user.role) {
+      if (
+        user.role !== 'admin'
+        && body.role !== undefined && body.role !== null && body.role !== ''
+        && body.role !== user.role
+      ) {
         throw new store.AppError(403, 'Apenas o administrador pode alterar o cargo.');
       }
       const updated = store.updateUser(id, body, user);
@@ -284,7 +306,18 @@ async function handleApi(req, res, url) {
 
   if (pathname === '/api/auth/password' && method === 'POST') {
     const body = await readBody(req);
-    const targetId = body.userId ? Number(body.userId) : user.user_id;
+    let targetId = user.user_id;
+    if (body.userId !== undefined && body.userId !== null && body.userId !== '') {
+      let parsedId = NaN;
+      if (typeof body.userId === 'number') parsedId = body.userId;
+      else if (typeof body.userId === 'string' && /^[1-9]\d*$/.test(body.userId.trim())) {
+        parsedId = Number(body.userId.trim());
+      }
+      if (!Number.isSafeInteger(parsedId) || parsedId <= 0) {
+        throw new store.AppError(400, 'Usuário inválido.');
+      }
+      targetId = parsedId;
+    }
     // Somente admin pode alterar senha de outro usuário.
     if (user.role !== 'admin' && targetId !== user.user_id) {
       throw new store.AppError(403, 'Você só pode alterar sua própria senha.');
@@ -507,7 +540,8 @@ async function handleApi(req, res, url) {
   }
 
   if (pathname === '/api/backups/restore' && method === 'POST') {
-    requireAdminOrSupervisor(user);
+    // Restaurar troca usuários e senhas: é exclusivo do administrador.
+    requireAdmin(user);
     const body = await readBody(req, MAX_RESTORE_BODY);
     const restoreOptions = { actor: user };
     let result;
@@ -581,7 +615,7 @@ async function handleApi(req, res, url) {
 
 async function handleLogin(req, res) {
   const { username, password } = await readBody(req);
-  if (!username || !password) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
     return sendJson(res, 400, { error: 'Informe usuário e senha.' });
   }
   const authenticated = store.authenticate(username, password);
@@ -645,6 +679,11 @@ function handleEvents(req, res) {
   res.write(`event: ready\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
   sseClients.add(res);
 
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    sseClients.delete(res);
+  };
+
   const heartbeat = setInterval(() => {
     // Revalida a sessão periodicamente: logout, troca de senha ou exclusão
     // do usuário encerram o canal em vez de deixar a aba com dados antigos.
@@ -653,8 +692,7 @@ function handleEvents(req, res) {
       try {
         res.write('event: unauthorized\ndata: {}\n\n');
       } catch { /* conexão já encerrada */ }
-      clearInterval(heartbeat);
-      sseClients.delete(res);
+      cleanup();
       try { res.end(); } catch { /* conexão já encerrada */ }
       return;
     }
@@ -662,20 +700,30 @@ function handleEvents(req, res) {
     try {
       res.write(': keep-alive\n\n');
     } catch {
-      clearInterval(heartbeat);
-      sseClients.delete(res);
+      cleanup();
     }
   }, 25000);
 
-  req.on('close', () => {
-    clearInterval(heartbeat);
-    sseClients.delete(res);
-  });
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 }
 
 /* ------------------------------------------------------------------ */
 /* Static files                                                        */
 /* ------------------------------------------------------------------ */
+
+function isSafeStaticPath(relative) {
+  if (!relative || relative.includes('\0')) return false;
+  const segments = relative.split(/[\\/]+/);
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..') return false;
+    if (segment.includes(':') || /[. ]$/.test(segment)) return false;
+    const device = segment.split('.')[0].trim().toUpperCase();
+    if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(device)) return false;
+  }
+  return true;
+}
 
 function serveStatic(req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -683,6 +731,9 @@ function serveStatic(req, res, pathname) {
   }
 
   const relative = (pathname === '/' ? '/index.html' : pathname).replace(/^\/+/, '');
+  if (!isSafeStaticPath(relative)) {
+    return sendJson(res, 404, { error: 'Arquivo não encontrado.' });
+  }
   const filePath = path.resolve(PUBLIC_DIR, relative);
   if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
     return sendJson(res, 404, { error: 'Arquivo não encontrado.' });
@@ -692,15 +743,20 @@ function serveStatic(req, res, pathname) {
     if (error) {
       return sendJson(res, 404, { error: 'Arquivo não encontrado.' });
     }
-    const extension = path.extname(filePath).toLowerCase();
-    const isFont = extension === '.woff2';
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[extension] || 'application/octet-stream',
-      'Content-Length': content.length,
-      'Cache-Control': isFont ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    res.end(req.method === 'HEAD' ? undefined : content);
+    try {
+      const extension = path.extname(filePath).toLowerCase();
+      const isFont = extension === '.woff2';
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[extension] || 'application/octet-stream',
+        'Content-Length': content.length,
+        'Cache-Control': isFont ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(req.method === 'HEAD' ? undefined : content);
+    } catch (serveError) {
+      log.error('[estoque] erro ao servir arquivo estático:', serveError);
+      sendJson(res, 500, { error: 'Não foi possível carregar o arquivo.' });
+    }
   });
 }
 
@@ -789,7 +845,12 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 400, { error: 'Endereço inválido.' });
   }
 
-  serveStatic(req, res, pathname);
+  try {
+    serveStatic(req, res, pathname);
+  } catch (error) {
+    log.error('[estoque] erro ao servir arquivo estático:', error);
+    sendJson(res, 404, { error: 'Arquivo não encontrado.' });
+  }
 });
 
 server.on('error', (error) => {
@@ -804,9 +865,9 @@ server.on('error', (error) => {
   process.exit(1);
 });
 
-server.listen(PORT, HOST, () => {
-  licenca.iniciar();
+licenca.iniciar();
 
+server.listen(PORT, HOST, () => {
   const loopbackOnly = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
   const addresses = [];
   if (!loopbackOnly) {
