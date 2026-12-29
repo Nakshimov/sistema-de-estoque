@@ -367,6 +367,7 @@ export function bindMovements(signal) {
     const container = document.getElementById('picked');
     if (!container) return;
     const product = findProduct(state.draft.productId);
+    form.dataset.pickedId = product ? String(product.id) : '';
     container.className = `picked ${product ? 'is-selected' : 'is-empty'}`;
     container.innerHTML = pickedHtml(product);
     applyQtyInputMode(product, qtyInput, qtyHint);
@@ -413,6 +414,8 @@ export function bindMovements(signal) {
     errorBox.textContent = '';
   };
 
+  updatePicked();
+
   for (const button of form.querySelectorAll('[data-kind]')) {
     button.addEventListener('click', () => setKind(button.dataset.kind));
   }
@@ -427,6 +430,7 @@ export function bindMovements(signal) {
 
   barcodeInput.addEventListener('input', () => {
     state.draft.productId = null;
+    state.draft.quantity = qtyInput.value;
     nameInput.value = '';
     updatePicked();
     clearError();
@@ -644,14 +648,41 @@ export function bindMovements(signal) {
 }
 
 export async function refreshMovementsView() {
-  if (!document.getElementById('movement-form')) return;
+  const form = document.getElementById('movement-form');
+  if (!form) return;
+
+  const nameInput = document.getElementById('mov-name');
+  const barcodeInput = document.getElementById('mov-barcode');
+  const product = findProduct(state.draft.productId);
+  const previousPicked = form.dataset.pickedId || '';
+
+  // Produto selecionado excluído em outro computador: limpa os campos que
+  // ainda mostravam o nome/código antigo. Se o produto só mudou de nome ou
+  // código, atualiza os campos. Enquanto o usuário digita um produto novo
+  // (sem produto selecionado), não mexe no texto.
+  if (previousPicked) {
+    if (product) {
+      if (nameInput && nameInput.value !== product.name) nameInput.value = product.name;
+      if (barcodeInput && barcodeInput.value !== (product.barcode || '')) {
+        barcodeInput.value = product.barcode || '';
+      }
+    } else {
+      if (nameInput) nameInput.value = '';
+      if (barcodeInput) barcodeInput.value = '';
+    }
+  }
+  form.dataset.pickedId = product ? String(product.id) : '';
 
   const picked = document.getElementById('picked');
   if (picked) {
-    const product = findProduct(state.draft.productId);
     picked.className = `picked ${product ? 'is-selected' : 'is-empty'}`;
     picked.innerHTML = pickedHtml(product);
   }
+  applyQtyInputMode(
+    product,
+    document.getElementById('mov-qty'),
+    document.getElementById('mov-qty-hint')
+  );
 
   const exportLink = document.getElementById('history-export');
   if (exportLink) exportLink.setAttribute('href', exportHref());

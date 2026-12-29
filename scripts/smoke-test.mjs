@@ -250,6 +250,17 @@ const decimalRenamed = await call(`/api/products/${decimalProduct.data?.id}`, {
 });
 check('atualiza estoque mínimo decimal', decimalRenamed.status === 200 && decimalRenamed.data?.min_stock === 5);
 
+const unitChangeFractional = await call(`/api/products/${decimalProduct.data?.id}`, {
+  method: 'PATCH',
+  body: { unit: 'un' },
+  cookie: authCookie,
+});
+check(
+  'impede trocar para unidade inteira com estoque ou histórico fracionado',
+  unitChangeFractional.status === 400,
+  `status ${unitChangeFractional.status} ${JSON.stringify(unitChangeFractional.data)}`
+);
+
 const bootstrapLow = await call('/api/bootstrap', { cookie: authCookie });
 const lowItem = bootstrapLow.data?.summary?.lowStock?.find((item) => item.id === decimalProduct.data?.id);
 check(
@@ -620,6 +631,30 @@ if (createdBackup.data?.name) {
       && Array.isArray(snapshot?.data?.audit),
   );
 
+  // Snapshot com quantidade fracionada em unidade inteira é rejeitado antes de aplicar
+  if (snapshot?.format === 'estoque-backup' && Array.isArray(snapshot.data?.products)) {
+    const invalidSnapshot = JSON.parse(JSON.stringify(snapshot));
+    const nextProductId = invalidSnapshot.data.products.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
+    invalidSnapshot.data.products.push({
+      id: nextProductId,
+      name: 'Produto inválido QA',
+      unit: 'un',
+      min_stock: 1.5,
+      stock_base: 0,
+      notes: '',
+    });
+    const badUnitRestore = await call('/api/backups/restore', {
+      method: 'POST',
+      body: invalidSnapshot,
+      cookie: authCookie,
+    });
+    check(
+      'restauração rejeita quantidade fracionada em unidade inteira',
+      badUnitRestore.status === 400,
+      `status ${badUnitRestore.status} ${JSON.stringify(badUnitRestore.data)}`
+    );
+  }
+
   // Restauração pela API: cria um marcador depois do backup e volta ao estado do backup
   const markerCategory = await call('/api/categories', {
     method: 'POST',
@@ -706,6 +741,12 @@ check('único admin não pode se rebaixar', demoteSelf.status === 400, `status $
 // Paginação com valores não inteiros é normalizada
 const badPagination = await call('/api/movements?limit=1.5&offset=2.7', { cookie: activeCookie });
 check('paginação fracionária normaliza para inteiros', badPagination.status === 200 && Number.isInteger(badPagination.data?.limit) && Number.isInteger(badPagination.data?.offset), `status ${badPagination.status}`);
+
+// Método não suportado em rota conhecida retorna 405
+const methodNotAllowed = await call('/api/products', { method: 'DELETE', cookie: activeCookie });
+check('método não suportado em rota conhecida retorna 405', methodNotAllowed.status === 405, `status ${methodNotAllowed.status}`);
+const loginWrongMethod = await call('/api/auth/login');
+check('login por método errado retorna 405', loginWrongMethod.status === 405, `status ${loginWrongMethod.status}`);
 
 // Produto mínimo para testes de quantidade/data inválidos
 const regProd = await call('/api/products', { method: 'POST', body: { name: `Produto QA ${suffix}`, unit: 'un' }, cookie: activeCookie });

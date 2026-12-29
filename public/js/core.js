@@ -113,9 +113,12 @@ export function isDecimalUnit(unit) {
 
 /** Converte texto digitado (vírgula ou ponto) em número com até 3 casas. */
 export function parseQuantityInput(value, { decimal = true } = {}) {
-  let raw = String(value ?? '').trim().replace(/\s+/g, '');
+  let raw = String(value ?? '').trim();
   if (!raw) return NaN;
   raw = raw.replace(',', '.');
+  // Mesmo formato aceito no servidor: evita notação científica, hexadecimal
+  // e espaços internos que o Number() interpretaria de forma inesperada.
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) return NaN;
   const number = Number(raw);
   if (!Number.isFinite(number)) return NaN;
   const rounded = Math.round(number * 1000) / 1000;
@@ -404,7 +407,10 @@ export function navigate(route, params = {}) {
   }
   const hash = `#/${route}${search.toString() ? `?${search}` : ''}`;
   if (location.hash === hash) {
-    // Já está na rota correta, não faz nada
+    // Já está na rota certa, mas o hash não muda e o evento hashchange não
+    // dispara sozinho. Avisa o app para redesenhar com o estado atual (ex.:
+    // produto recém-escolhido para movimentação e foco pendente).
+    window.dispatchEvent(new CustomEvent('estoque:routechange'));
     return;
   }
   location.hash = hash;

@@ -405,6 +405,18 @@ function verifyPassword(password, storedHash) {
   }
 }
 
+let dummyPasswordHash = null;
+
+/** Hash fictício usado para gastar o mesmo tempo quando o usuário não existe. */
+function getDummyPasswordHash() {
+  if (!dummyPasswordHash) {
+    const salt = Buffer.alloc(16, 0x5a);
+    const hash = crypto.pbkdf2Sync('estoque-dummy-password', salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST);
+    dummyPasswordHash = `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${salt.toString('base64')}$${hash.toString('base64')}`;
+  }
+  return dummyPasswordHash;
+}
+
 function validateNewPassword(password, message) {
   if (typeof password !== 'string' || password.length < 4) {
     throw new AppError(400, message);
@@ -685,15 +697,17 @@ function createUser(input, actor) {
 
   const password = validateNewPassword(input.password, 'A senha deve ter pelo menos 4 caracteres.');
   const passwordHash = hashPassword(password);
-  const info = stmt.insertUser.run(username, name, role, passwordHash, nowIso());
-  const created = stmt.userById.get(Number(info.lastInsertRowid));
-  recordAudit(actor, {
-    action: 'user.create',
-    entityType: 'user',
-    entityId: created.id,
-    summary: `Usuário criado: ${created.name} (${created.username}, ${created.role})`,
+  return transaction(() => {
+    const info = stmt.insertUser.run(username, name, role, passwordHash, nowIso());
+    const created = stmt.userById.get(Number(info.lastInsertRowid));
+    recordAudit(actor, {
+      action: 'user.create',
+      entityType: 'user',
+      entityId: created.id,
+      summary: `Usuário criado: ${created.name} (${created.username}, ${created.role})`,
+    });
+    return created;
   });
-  return created;
 }
 
 function updateUser(id, input, actor) {
@@ -730,19 +744,21 @@ function updateUser(id, input, actor) {
     throw new AppError(400, 'É necessário manter pelo menos um administrador.');
   }
 
-  stmt.updateUser.run(name, role, user.id);
-  const updated = stmt.userById.get(user.id);
-  recordAudit(actor, {
-    action: 'user.update',
-    entityType: 'user',
-    entityId: user.id,
-    summary: `Usuário atualizado: ${updated.name} (${updated.username})`,
-    details: {
-      before: { name: user.name, role: user.role },
-      after: { name: updated.name, role: updated.role },
-    },
+  return transaction(() => {
+    stmt.updateUser.run(name, role, user.id);
+    const updated = stmt.userById.get(user.id);
+    recordAudit(actor, {
+      action: 'user.update',
+      entityType: 'user',
+      entityId: user.id,
+      summary: `Usuário atualizado: ${updated.name} (${updated.username})`,
+      details: {
+        before: { name: user.name, role: user.role },
+        after: { name: updated.name, role: updated.role },
+      },
+    });
+    return updated;
   });
-  return updated;
 }
 
 function changePassword(id, currentPassword, newPassword, actor, currentSessionId = null) {
@@ -771,25 +787,27 @@ function changePassword(id, currentPassword, newPassword, actor, currentSessionI
 
   const password = validateNewPassword(newPassword, 'A nova senha deve ter pelo menos 4 caracteres.');
   const passwordHash = hashPassword(password);
-  stmt.updateUserPassword.run(passwordHash, user.id);
+  return transaction(() => {
+    stmt.updateUserPassword.run(passwordHash, user.id);
 
-  // Troca de senha encerra as outras sessões daquele usuário.
-  if (isSelf && currentSessionId) {
-    stmt.deleteOtherUserSessions.run(user.id, currentSessionId);
-  } else {
-    stmt.deleteUserSessions.run(user.id);
-  }
+    // Troca de senha encerra as outras sessões daquele usuário.
+    if (isSelf && currentSessionId) {
+      stmt.deleteOtherUserSessions.run(user.id, currentSessionId);
+    } else {
+      stmt.deleteUserSessions.run(user.id);
+    }
 
-  recordAudit(actor, {
-    action: 'user.password',
-    entityType: 'user',
-    entityId: user.id,
-    summary: isSelf
-      ? `Senha alterada pelo próprio usuário ${user.username}`
-      : `Senha de ${user.username} redefinida pelo administrador`,
+    recordAudit(actor, {
+      action: 'user.password',
+      entityType: 'user',
+      entityId: user.id,
+      summary: isSelf
+        ? `Senha alterada pelo próprio usuário ${user.username}`
+        : `Senha de ${user.username} redefinida pelo administrador`,
+    });
+
+    return { ok: true };
   });
-
-  return { ok: true };
 }
 
 function deleteUser(id, actor) {
@@ -802,16 +820,18 @@ function deleteUser(id, actor) {
     throw new AppError(400, 'É necessário manter pelo menos um administrador.');
   }
 
-  stmt.deleteUserSessions.run(user.id);
-  stmt.deleteUser.run(user.id);
-  recordAudit(actor, {
-    action: 'user.delete',
-    entityType: 'user',
-    entityId: user.id,
-    summary: `Usuário excluído: ${user.name} (${user.username})`,
-    details: { username: user.username, name: user.name, role: user.role },
+  return transaction(() => {
+    stmt.deleteUserSessions.run(user.id);
+    stmt.deleteUser.run(user.id);
+    recordAudit(actor, {
+      action: 'user.delete',
+      entityType: 'user',
+      entityId: user.id,
+      summary: `Usuário excluído: ${user.name} (${user.username})`,
+      details: { username: user.username, name: user.name, role: user.role },
+    });
+    return { name: user.name, username: user.username };
   });
-  return { name: user.name, username: user.username };
 }
 
 function authenticate(username, password) {
@@ -826,7 +846,10 @@ function authenticate(username, password) {
   }
   const login = username.trim().toLowerCase().slice(0, 200);
   const user = login ? stmt.userByUsername.get(login) : null;
-  if (!user || !verifyPassword(password, user.password_hash)) {
+  // Verifica sempre um hash PBKDF2, mesmo para usuário inexistente, para que
+  // o tempo de resposta não revele quais logins estão cadastrados.
+  const passwordOk = verifyPassword(password, user ? user.password_hash : getDummyPasswordHash());
+  if (!user || !passwordOk) {
     recordAudit(login ? { username: login } : null, {
       action: 'auth.login_failed',
       entityType: 'user',
@@ -905,15 +928,17 @@ function createCategory(input, actor) {
     throw new AppError(409, `A categoria "${name}" já existe.`);
   }
   const color = CATEGORY_COLORS.includes(input.color) ? input.color : CATEGORY_COLORS[0];
-  const info = stmt.insertCategory.run(name, nameKey, color, nowIso());
-  const created = stmt.categoryById.get(Number(info.lastInsertRowid));
-  recordAudit(actor, {
-    action: 'category.create',
-    entityType: 'category',
-    entityId: created.id,
-    summary: `Categoria criada: ${created.name}`,
+  return transaction(() => {
+    const info = stmt.insertCategory.run(name, nameKey, color, nowIso());
+    const created = stmt.categoryById.get(Number(info.lastInsertRowid));
+    recordAudit(actor, {
+      action: 'category.create',
+      entityType: 'category',
+      entityId: created.id,
+      summary: `Categoria criada: ${created.name}`,
+    });
+    return created;
   });
-  return created;
 }
 
 function updateCategory(id, input, actor) {
@@ -931,34 +956,38 @@ function updateCategory(id, input, actor) {
     throw new AppError(409, `A categoria "${name}" já existe.`);
   }
   const color = CATEGORY_COLORS.includes(input.color) ? input.color : category.color;
-  stmt.updateCategory.run(name, nameKey, color, category.id);
-  const updated = stmt.categoryById.get(category.id);
-  recordAudit(actor, {
-    action: 'category.update',
-    entityType: 'category',
-    entityId: category.id,
-    summary: `Categoria atualizada: ${category.name} → ${updated.name}`,
-    details: {
-      before: { name: category.name, color: category.color },
-      after: { name: updated.name, color: updated.color },
-    },
+  return transaction(() => {
+    stmt.updateCategory.run(name, nameKey, color, category.id);
+    const updated = stmt.categoryById.get(category.id);
+    recordAudit(actor, {
+      action: 'category.update',
+      entityType: 'category',
+      entityId: category.id,
+      summary: `Categoria atualizada: ${category.name} → ${updated.name}`,
+      details: {
+        before: { name: category.name, color: category.color },
+        after: { name: updated.name, color: updated.color },
+      },
+    });
+    return updated;
   });
-  return updated;
 }
 
 function deleteCategory(id, actor) {
   const category = stmt.categoryById.get(toId(id, 'Categoria'));
   if (!category) throw new AppError(404, 'Categoria não encontrada.');
-  const linked = db.prepare('SELECT COUNT(*) AS total FROM products WHERE category_id = ?').get(category.id).total;
-  stmt.deleteCategory.run(category.id);
-  recordAudit(actor, {
-    action: 'category.delete',
-    entityType: 'category',
-    entityId: category.id,
-    summary: `Categoria excluída: ${category.name}`,
-    details: { name: category.name, productsMoved: linked },
+  return transaction(() => {
+    const linked = db.prepare('SELECT COUNT(*) AS total FROM products WHERE category_id = ?').get(category.id).total;
+    stmt.deleteCategory.run(category.id);
+    recordAudit(actor, {
+      action: 'category.delete',
+      entityType: 'category',
+      entityId: category.id,
+      summary: `Categoria excluída: ${category.name}`,
+      details: { name: category.name, productsMoved: linked },
+    });
+    return { name: category.name, productsMoved: linked };
   });
-  return { name: category.name, productsMoved: linked };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1012,6 +1041,38 @@ function validateProductInput(input, existing = null) {
     : input.unit.trim();
   if (!UNITS.includes(unit)) {
     throw new AppError(400, 'Unidade de medida inválida.');
+  }
+
+  // Trocar para unidade inteira só é seguro se saldo, mínimo e histórico
+  // inteiros forem compatíveis; senão o produto ficaria com valores
+  // fracionados que a nova unidade não aceita.
+  if (existing && existing.unit !== unit && !isDecimalUnit(unit)) {
+    const fractional = db.prepare(`
+      SELECT 1 AS found
+        FROM products p
+       WHERE p.id = ?
+         AND (
+           ABS(p.stock_base - ROUND(p.stock_base)) > 1e-9
+           OR ABS(p.min_stock - ROUND(p.min_stock)) > 1e-9
+           OR EXISTS (
+             SELECT 1
+               FROM movements m
+              WHERE m.product_id = p.id
+                AND (
+                  ABS(m.quantity - ROUND(m.quantity)) > 1e-9
+                  OR (m.counted_quantity IS NOT NULL
+                      AND ABS(m.counted_quantity - ROUND(m.counted_quantity)) > 1e-9)
+                )
+           )
+         )
+       LIMIT 1
+    `).get(existing.id);
+    if (fractional) {
+      throw new AppError(
+        400,
+        'Não é possível usar uma unidade que só aceita números inteiros: o produto tem quantidades fracionadas no estoque ou no histórico.'
+      );
+    }
   }
 
   const minStock = toQuantity(
@@ -1089,49 +1150,53 @@ function updateProduct(id, input, actor) {
   requireObject(input);
   const existing = getProduct(id);
   const data = validateProductInput(input, existing);
-  stmt.updateProduct.run(
-    data.name, normalize(data.name), data.barcode, data.barcodeKey,
-    data.categoryId, data.unit, data.minStock, data.notes, nowIso(), existing.id
-  );
-  const updated = getProduct(existing.id);
-  recordAudit(actor, {
-    action: 'product.update',
-    entityType: 'product',
-    entityId: existing.id,
-    summary: `Produto atualizado: ${updated.name}`,
-    details: {
-      before: {
-        name: existing.name,
-        unit: existing.unit,
-        min_stock: existing.min_stock,
-        barcode: existing.barcode,
-        category_id: existing.category_id,
-        notes: existing.notes,
+  return transaction(() => {
+    stmt.updateProduct.run(
+      data.name, normalize(data.name), data.barcode, data.barcodeKey,
+      data.categoryId, data.unit, data.minStock, data.notes, nowIso(), existing.id
+    );
+    const updated = getProduct(existing.id);
+    recordAudit(actor, {
+      action: 'product.update',
+      entityType: 'product',
+      entityId: existing.id,
+      summary: `Produto atualizado: ${updated.name}`,
+      details: {
+        before: {
+          name: existing.name,
+          unit: existing.unit,
+          min_stock: existing.min_stock,
+          barcode: existing.barcode,
+          category_id: existing.category_id,
+          notes: existing.notes,
+        },
+        after: {
+          name: updated.name,
+          unit: updated.unit,
+          min_stock: updated.min_stock,
+          barcode: updated.barcode,
+          category_id: updated.category_id,
+          notes: updated.notes,
+        },
       },
-      after: {
-        name: updated.name,
-        unit: updated.unit,
-        min_stock: updated.min_stock,
-        barcode: updated.barcode,
-        category_id: updated.category_id,
-        notes: updated.notes,
-      },
-    },
+    });
+    return updated;
   });
-  return updated;
 }
 
 function deleteProduct(id, actor) {
   const product = getProduct(id);
-  stmt.deleteProduct.run(product.id);
-  recordAudit(actor, {
-    action: 'product.delete',
-    entityType: 'product',
-    entityId: product.id,
-    summary: `Produto excluído: ${product.name}`,
-    details: { name: product.name, unit: product.unit, stock: product.stock },
+  return transaction(() => {
+    stmt.deleteProduct.run(product.id);
+    recordAudit(actor, {
+      action: 'product.delete',
+      entityType: 'product',
+      entityId: product.id,
+      summary: `Produto excluído: ${product.name}`,
+      details: { name: product.name, unit: product.unit, stock: product.stock },
+    });
+    return { name: product.name };
   });
-  return { name: product.name };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1375,7 +1440,10 @@ function cancelMovement(id, reason, actor) {
     if (!movement) throw new AppError(404, 'Movimentação não encontrada.');
     if (movement.voided_at) throw new AppError(409, 'Esta movimentação já foi cancelada.');
 
-    const text = (typeof reason === 'string' ? cleanText(reason, 200) : '') || 'Cancelada pelo administrador';
+    const defaultReason = actor && actor.role === 'supervisor'
+      ? 'Cancelada pelo supervisor'
+      : 'Cancelada pelo administrador';
+    const text = (typeof reason === 'string' ? cleanText(reason, 200) : '') || defaultReason;
     const product = stmt.productById.get(movement.product_id);
     if (!product) throw new AppError(404, 'Produto não encontrado.');
 
@@ -2067,6 +2135,15 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
       throw new AppError(400, `Backup inválido: unidade do ${label} inválida.`);
     }
     const unit = rawUnit.trim();
+    const decimal = isDecimalUnit(unit);
+    const minStock = backupQty(row.min_stock, `estoque mínimo do ${label}`, { min: 0, max: 1000000000, fallback: 0 });
+    if (!decimal && !Number.isInteger(minStock)) {
+      throw new AppError(400, `Backup inválido: estoque mínimo do ${label} inválido para a unidade ${unit}.`);
+    }
+    const stockBase = backupQty(row.stock_base, `base de saldo do ${label}`, { min: -1000000000, max: 1000000000, fallback: 0 });
+    if (!decimal && !Number.isInteger(stockBase)) {
+      throw new AppError(400, `Backup inválido: base de saldo do ${label} inválida para a unidade ${unit}.`);
+    }
     return {
       id: uniqueId('products', row.id, `id do ${label}`),
       name,
@@ -2075,14 +2152,15 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
       barcode_key: barcodeKey,
       category_id: categoryId,
       unit,
-      min_stock: backupQty(row.min_stock, `estoque mínimo do ${label}`, { min: 0, max: 1000000000, fallback: 0 }),
-      stock_base: backupQty(row.stock_base, `base de saldo do ${label}`, { min: -1000000000, max: 1000000000, fallback: 0 }),
+      min_stock: minStock,
+      stock_base: stockBase,
       notes: backupText(row.notes, `observações do ${label}`, { max: 100000, allowEmpty: true }),
       created_at: backupDate(row.created_at, `data do ${label}`, { defaultNow: true }),
       updated_at: backupDate(row.updated_at, `atualização do ${label}`, { defaultNow: true }),
     };
   });
   const productIds = new Set(products.map((product) => product.id));
+  const productUnits = new Map(products.map((product) => [product.id, product.unit]));
 
   const movements = arrays.movements.map((row, index) => {
     const label = `movimentação #${index + 1}`;
@@ -2100,6 +2178,17 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
     if (!productIds.has(productId)) {
       throw new AppError(400, `Backup inválido: produto da ${label} não existe.`);
     }
+    const productUnit = productUnits.get(productId);
+    const decimal = isDecimalUnit(productUnit);
+    if (!decimal && !Number.isInteger(quantity)) {
+      throw new AppError(400, `Backup inválido: quantidade da ${label} inválida para a unidade ${productUnit}.`);
+    }
+    const countedQuantity = backupQty(row.counted_quantity, `quantidade contada da ${label}`, {
+      nullable: true, min: 0, max: 1000000000,
+    });
+    if (countedQuantity !== null && !decimal && !Number.isInteger(countedQuantity)) {
+      throw new AppError(400, `Backup inválido: quantidade contada da ${label} inválida para a unidade ${productUnit}.`);
+    }
     const userId = backupInt(row.user_id, `usuário da ${label}`, { nullable: true, min: 1 });
     if (userId !== null && !userIds.has(userId)) {
       throw new AppError(400, `Backup inválido: usuário da ${label} não existe.`);
@@ -2114,9 +2203,7 @@ function normalizeSnapshot(raw, sourceFormat = 'json') {
       user_id: userId,
       kind,
       quantity,
-      counted_quantity: backupQty(row.counted_quantity, `quantidade contada da ${label}`, {
-        nullable: true, min: 0, max: 1000000000,
-      }),
+      counted_quantity: countedQuantity,
       reason: backupText(row.reason, `motivo da ${label}`, { max: 100000, allowEmpty: true }),
       note: backupText(row.note, `observação da ${label}`, { max: 100000, allowEmpty: true }),
       occurred_at: backupDate(row.occurred_at, `data da ${label}`),

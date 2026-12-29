@@ -234,18 +234,50 @@ function broadcast(type) {
 /* API                                                                 */
 /* ------------------------------------------------------------------ */
 
+function isKnownApiPath(pathname) {
+  switch (pathname) {
+    case '/api/bootstrap':
+    case '/api/auth/password':
+    case '/api/users':
+    case '/api/categories':
+    case '/api/products':
+    case '/api/movements':
+    case '/api/movements/adjust':
+    case '/api/inventory/adjust':
+    case '/api/audit':
+    case '/api/backups':
+    case '/api/backups/cleanup':
+    case '/api/backups/restore':
+    case '/api/events':
+    case '/api/export/products.csv':
+    case '/api/export/movements.csv':
+    case '/api/export/replenishment.csv':
+    case '/api/export/count-sheet.csv':
+      return true;
+    default:
+      return /^\/api\/users\/\d+$/.test(pathname)
+        || /^\/api\/categories\/\d+$/.test(pathname)
+        || /^\/api\/products\/\d+$/.test(pathname)
+        || /^\/api\/movements\/\d+(?:\/cancel)?$/.test(pathname)
+        || /^\/api\/backups\/[\w.-]+(?:\/download)?$/.test(pathname);
+  }
+}
+
 async function handleApi(req, res, url) {
   const { pathname, searchParams } = url;
   const method = req.method;
 
   // Public endpoints (no auth required)
-  if (pathname === '/api/auth/login' && method === 'POST') {
+  if (pathname === '/api/auth/login') {
+    if (method !== 'POST') throw new store.AppError(405, 'Método não permitido.');
     return handleLogin(req, res);
   }
-  if (pathname === '/api/auth/logout' && method === 'POST') {
+  if (pathname === '/api/auth/logout') {
+    if (method !== 'POST') throw new store.AppError(405, 'Método não permitido.');
     return handleLogout(req, res);
   }
-  if (pathname === '/api/auth/me' && method === 'GET') {
+  if (pathname === '/api/auth/me') {
+    if (method !== 'GET') throw new store.AppError(405, 'Método não permitido.');
     return handleMe(req, res);
   }
 
@@ -577,7 +609,12 @@ async function handleApi(req, res, url) {
   if (match && method === 'GET') {
     requireAdminOrSupervisor(user);
     const { name, full } = store.resolveBackupPath(match[1]);
-    const stat = fs.statSync(full);
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      throw new store.AppError(404, 'Backup não encontrado.');
+    }
     const isJson = name.endsWith('.json');
     res.writeHead(200, {
       'Content-Type': isJson ? 'application/json; charset=utf-8' : 'application/octet-stream',
@@ -608,6 +645,10 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/events' && method === 'GET') {
     // SSE endpoint - requires authentication
     return handleEvents(req, res);
+  }
+
+  if (isKnownApiPath(pathname)) {
+    throw new store.AppError(405, 'Método não permitido.');
   }
 
   throw new store.AppError(404, 'Recurso não encontrado.');

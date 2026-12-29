@@ -155,7 +155,7 @@ export function bindCategories(signal) {
 
 export function openCategoryDialog(category) {
   if (!isAdmin()) {
-    toast('error', 'Acesso restrito', 'Apenas o administrador pode editar categorias.');
+    toast('error', 'Acesso restrito', 'Apenas o administrador ou supervisor pode editar categorias.');
     return;
   }
   const dialog = document.createElement('dialog');

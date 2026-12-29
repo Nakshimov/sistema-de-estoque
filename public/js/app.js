@@ -712,7 +712,13 @@ function handleRouteChange() {
   closeOpenDialogs();
   const { route, params } = parseRoute();
 
-  // Se já está na rota de login, não redireciona
+  // Se já autenticado e tentando acessar login, redireciona para painel
+  if (isAuthenticated() && route === 'login') {
+    navigate('painel');
+    return;
+  }
+
+  // Se já está na rota de login, renderiza a tela de entrada
   if (route === 'login') {
     state.route = route;
     applyRouteParams(route, params);
@@ -723,12 +729,6 @@ function handleRouteChange() {
   // Se não está autenticado e tentando acessar rota protegida, redireciona para login
   if (!isAuthenticated() && PROTECTED_ROUTES.includes(route)) {
     navigate('login');
-    return;
-  }
-
-  // Se já autenticado e tentando acessar login, redireciona para painel
-  if (isAuthenticated() && route === 'login') {
-    navigate('painel');
     return;
   }
 
@@ -752,8 +752,10 @@ async function init() {
   state.route = route;
   applyRouteParams(route, params);
 
-  // Adiciona listener de rota ANTES de sincronizar, para capturar redirecionamentos
+  // Adiciona listener de rota ANTES de sincronizar, para capturar redirecionamentos.
+  // O evento próprio cobre navigate() para a rota em que já estamos.
   window.addEventListener('hashchange', handleRouteChange);
+  window.addEventListener('estoque:routechange', handleRouteChange);
 
   // Os dados só são carregados com sessão ativa; sem login, a tela de
   // entrada aparece sem expor o estoque.

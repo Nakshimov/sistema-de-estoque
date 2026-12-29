@@ -30,7 +30,7 @@ function unitOptions(selected) {
 
 export function openProductDrawer({ product = null, prefillName = '', prefillBarcode = '', selectForMovement = false } = {}) {
   if (!isAdmin()) {
-    toast('error', 'Acesso restrito', 'Apenas o administrador pode cadastrar ou editar produtos.');
+    toast('error', 'Acesso restrito', 'Apenas o administrador ou supervisor pode cadastrar ou editar produtos.');
     return;
   }
   const isEdit = Boolean(product);
