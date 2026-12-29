@@ -299,7 +299,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { items: store.listUsers() });
     }
     if (method === 'POST') {
-      requireAdminOnly(user);
+      requireAdminOrSupervisor(user);
       const newUser = store.createUser(await readBody(req), user);
       broadcast('users');
       return sendJson(res, 201, newUser);

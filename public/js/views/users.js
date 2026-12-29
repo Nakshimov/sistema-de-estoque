@@ -4,11 +4,11 @@
 
 import {
   state, esc, num, icon, api, toast, openDialog, closeDialog,
-  enableBackdropClose, setLoading, confirmAction, fmt, isAdmin, parseIsoDate,
+  enableBackdropClose, setLoading, confirmAction, fmt, isAdmin, isAdminOrSupervisor, parseIsoDate,
 } from '../core.js';
 
 export function usersView() {
-  if (!isAdmin()) {
+  if (!isAdminOrSupervisor()) {
     return `
       <header class="page-head">
         <div>
@@ -20,10 +20,12 @@ export function usersView() {
         <div class="empty">
           <div class="empty-icon">${icon('user')}</div>
           <h3>Acesso restrito</h3>
-          <p>Apenas o administrador pode criar e gerenciar usuários do sistema.</p>
+          <p>Apenas o administrador ou supervisor pode criar e gerenciar usuários do sistema.</p>
         </div>
       </section>`;
   }
+
+  const podeCriarAdmin = isAdmin();
 
   return `
     <header class="page-head">
@@ -87,7 +89,7 @@ function userRow(user, currentUserId) {
 }
 
 export function bindUsers() {
-  if (!isAdmin()) return;
+  if (!isAdminOrSupervisor()) return;
 
   const body = document.getElementById('users-body');
   const count = document.getElementById('users-count');
@@ -150,6 +152,7 @@ export function bindUsers() {
 
   function openUserDialog(user) {
     const isEdit = Boolean(user);
+    const supervisorOnly = !isAdmin();
     const dialog = document.createElement('dialog');
     dialog.className = 'modal-dialog';
     dialog.innerHTML = `
@@ -174,11 +177,12 @@ export function bindUsers() {
           </div>
           <div class="field">
             <label for="uf-role">Papel</label>
-            <select id="uf-role">
+            <select id="uf-role"${supervisorOnly ? ' disabled' : ''}>
               <option value="funcionario"${isEdit && user.role === 'funcionario' ? ' selected' : ''}>Funcionário</option>
-              <option value="supervisor"${isEdit && user.role === 'supervisor' ? ' selected' : ''}>Supervisor</option>
-              <option value="admin"${isEdit && user.role === 'admin' ? ' selected' : ''}>Administrador</option>
+              ${supervisorOnly ? '' : `<option value="supervisor"${isEdit && user.role === 'supervisor' ? ' selected' : ''}>Supervisor</option>
+              <option value="admin"${isEdit && user.role === 'admin' ? ' selected' : ''}>Administrador</option>`}
             </select>
+            ${supervisorOnly ? '<span class="muted" style="display:block;margin-top:4px;font-size:11.5px;">Supervisores só podem criar funcionários.</span>' : ''}
           </div>
           <p class="form-error" id="uf-error" role="alert" hidden></p>
           <div class="modal-actions">

@@ -492,9 +492,9 @@ export function updateChrome() {
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
-    // Somente administradores veem a tela de Usuários.
+    // Administradores e supervisores veem a tela de Usuários.
     if (link.dataset.route === 'usuarios') {
-      link.hidden = !admin;
+      link.hidden = !adminOrSupervisor;
     }
     // Backup e Auditoria são visíveis para admin e supervisor.
     if (link.dataset.route === 'backup' || link.dataset.route === 'auditoria') {

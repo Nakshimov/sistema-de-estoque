@@ -676,7 +676,9 @@ function countAdmins() {
 
 function createUser(input, actor) {
   requireObject(input);
-  if (actor.role !== 'admin') throw new AppError(403, 'Apenas o administrador pode criar usuários.');
+  if (actor.role !== 'admin' && actor.role !== 'supervisor') {
+    throw new AppError(403, 'Apenas o administrador ou supervisor pode criar usuários.');
+  }
   if (typeof input.username !== 'string') throw new AppError(400, 'Informe o nome de usuário.');
   const username = cleanText(input.username, 50).toLowerCase();
   if (!username) throw new AppError(400, 'Informe o nome de usuário.');
@@ -687,12 +689,15 @@ function createUser(input, actor) {
   const name = cleanText(input.name, 80);
   if (!name) throw new AppError(400, 'Informe o nome completo.');
 
+  // Supervisor só pode criar funcionários. Admin pode criar qualquer papel.
   let role = 'funcionario';
-  if (input.role !== undefined && input.role !== null && input.role !== '') {
+  if (actor.role === 'admin' && input.role !== undefined && input.role !== null && input.role !== '') {
     if (typeof input.role !== 'string' || !ROLES.includes(input.role)) {
       throw new AppError(400, 'Papel de usuário inválido.');
     }
     role = input.role;
+  } else if (actor.role === 'supervisor' && input.role !== undefined && input.role !== null && input.role !== '' && input.role !== 'funcionario') {
+    throw new AppError(403, 'O supervisor só pode criar contas de funcionário.');
   }
 
   const password = validateNewPassword(input.password, 'A senha deve ter pelo menos 4 caracteres.');
