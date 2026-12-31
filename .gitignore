@@ -1,3 +1,6 @@
+# Worker de licenças e painel do fornecedor (fica só na máquina do fornecedor)
+cloudflare/
+
 # Banco de dados e dados do sistema (não versionar - cada cliente tem o seu)
 data/
 data_backup/

@@ -105,11 +105,6 @@ computador; nenhum dado de estoque sai do computador.
 - O identificador da instalação fica dentro de `data\estoque.db` (tabela
   `meta`); o último estado fica em `data\licenca.json`.
 
-Painel do fornecedor:
-<https://estoque-licenca.nakshimov-estoque.workers.dev/admin>
-(o token de acesso não é versionado; guarde-o fora da pasta distribuída aos
-clientes).
-
 Variáveis de ambiente opcionais (úteis em testes):
 
 - `ESTOQUE_LICENCA_URL` — sobrescreve o endereço do Worker (`off` ou `0`
@@ -180,7 +175,6 @@ src/logger.js                   log em arquivo com rotação
 src/csv.js                      exportação CSV
 src/licenca.js                  checagem diária de licença remota
 src/remocao.js                  remoção dos arquivos do programa (preserva data/)
-cloudflare/licenca/             Worker + D1 do fornecedor (painel de bloqueio)
 public/                         interface (HTML, CSS, JavaScript e fontes)
 scripts/seed.js                 dados de demonstração
 scripts/smoke-test.mjs          teste da API
