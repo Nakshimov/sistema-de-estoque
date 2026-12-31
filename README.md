@@ -83,13 +83,25 @@ computador; nenhum dado de estoque sai do computador.
 
 - **Sem internet**: mantém o último estado conhecido, sem prazo de expiração
   offline. Na primeira execução, considera-se ativo.
-- **Bloqueado**: as páginas exibem a tela "Sistema desativado" e a API responde
-  503 com a mensagem definida pelo fornecedor. O servidor continua rodando para
-  poder ser reativado remotamente na checagem seguinte.
-- **Vitalício**: o fornecedor pode liberar manualmente ou a instalação é
-  liberada automaticamente após 14 dias (ajustável no painel). Depois que o
-  computador recebe a confirmação de vitalício, as checagens param para sempre
-  e o sistema funciona sem internet.
+- **Em teste**: cada instalação nova recebe um prazo padrão de 14 dias
+  (ajustável no painel e por instalação). Enquanto o prazo vale, o sistema
+  funciona normalmente.
+- **Teste expirado**: ao vencer o prazo sem prorrogação nem liberação, as
+  páginas exibem "Sistema desativado" com a mensagem de teste encerrado e a API
+  responde 503. A instalação continua checando diariamente para poder ser
+  prorrogada, liberada ou removida pelo fornecedor.
+- **Bloqueado**: bloqueio manual pelo painel; as páginas exibem a tela "Sistema
+  desativado" e a API responde 503 com a mensagem definida pelo fornecedor. O
+  servidor continua rodando para poder ser reativado na checagem seguinte.
+- **Vitalício**: liberação manual pelo painel (para clientes pagantes). Depois
+  que o computador recebe a confirmação de vitalício, as checagens param para
+  sempre e o sistema funciona sem internet.
+- **Apagar arquivos do sistema**: botão do painel (sem data automática) que
+  pede ao cliente, na próxima checagem, a remoção dos arquivos do programa
+  (`server.js`, `src`, `public`, `scripts`, `cloudflare` e iniciadores). A pasta
+  `data` (banco, backups e logs) é preservada e uma nota `LEIA-ME.txt` explica
+  como reinstalar. O pedido pode ser cancelado no painel antes da entrega.
+  Instalações vitalícias já confirmadas não checam mais e não recebem o pedido.
 - O identificador da instalação fica dentro de `data\estoque.db` (tabela
   `meta`); o último estado fica em `data\licenca.json`.
 
@@ -167,6 +179,7 @@ src/db.js                       banco SQLite, regras de negócio, backups e rete
 src/logger.js                   log em arquivo com rotação
 src/csv.js                      exportação CSV
 src/licenca.js                  checagem diária de licença remota
+src/remocao.js                  remoção dos arquivos do programa (preserva data/)
 cloudflare/licenca/             Worker + D1 do fornecedor (painel de bloqueio)
 public/                         interface (HTML, CSS, JavaScript e fontes)
 scripts/seed.js                 dados de demonstração

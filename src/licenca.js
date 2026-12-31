@@ -1,10 +1,16 @@
 'use strict';
 
 /* Licença remota: o servidor pergunta periodicamente ao Worker da Cloudflare
-   se esta instalação está ativa. Se a resposta for "ativo: false", o acesso
-   ao sistema é suspenso (os dados não são alterados). Quando o Worker marca a
-   instalação como vitalícia ("permanente: true"), as checagens param e o
-   sistema segue funcionando para sempre, sem internet.
+   se esta instalação está ativa. Se a resposta for "ativo: false" (bloqueio
+   manual ou período de teste vencido), o acesso ao sistema é suspenso, mas os
+   dados não são alterados. Quando o Worker marca a instalação como vitalícia
+   ("permanente: true"), as checagens param e o sistema segue funcionando para
+   sempre, sem internet.
+
+   Quando o Worker responde "remover: true" (botão do fornecedor no painel),
+   o servidor agenda a remoção dos arquivos do programa (preservando data/ com
+   banco, backups e logs) e encerra; um processo Node auxiliar apaga os
+   arquivos depois que este processo termina.
 
    Sem internet (ou se o Worker não responder), mantém o último estado salvo
    em data/licenca.json (gravação atômica); não existe prazo de expiração
@@ -17,6 +23,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const store = require('./db');
 const log = require('./logger');
+const remocao = require('./remocao');
 
 const URL_PADRAO = 'https://estoque-licenca.nakshimov-estoque.workers.dev/status';
 const INTERVALO_PADRAO_SEG = 24 * 60 * 60; // 1 dia (mais uma checagem ao iniciar)
@@ -41,6 +48,7 @@ const estado = {
 let temporizador = null;
 let proximaChecagem = 0;
 let verificando = false;
+let removendo = false;
 let iniciado = false;
 const ouvintes = [];
 
@@ -182,7 +190,7 @@ function agendar(intervalo = intervaloMs()) {
 }
 
 async function verificar() {
-  if (verificando || estado.permanente) return;
+  if (verificando || estado.permanente || removendo) return;
   const base = urlServidor();
   if (!base) return;
   verificando = true;
@@ -203,6 +211,21 @@ async function verificar() {
     const dados = await response.json();
     if (!dados || typeof dados.ativo !== 'boolean') {
       throw new Error('resposta inválida do servidor de licença');
+    }
+
+    if (dados.remover === true) {
+      removendo = true;
+      try {
+        remocao.agendarRemocao({
+          onError: (error) => log.error('[licenca] falha no processo de remoção:', error.message),
+        });
+        log.warn('[licenca] remoção dos arquivos do sistema solicitada pelo fornecedor; os dados serão mantidos. Encerrando o servidor.');
+        setTimeout(() => process.exit(0), 800);
+      } catch (error) {
+        removendo = false;
+        log.error('[licenca] não foi possível agendar a remoção dos arquivos do sistema:', error.message);
+      }
+      return;
     }
 
     const agora = new Date().toISOString();
